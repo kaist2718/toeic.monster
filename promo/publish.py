@@ -2863,6 +2863,73 @@ def load_full_youtube_credentials(cfg: dict):
                                            token_name=YOUTUBE_FULL_TOKEN_NAME)
 
 
+def youtube_full_status(cfg: dict) -> tuple[bool, str]:
+    """읽기·삭제 토큰의 상태를 사유까지 돌려줍니다 — 메뉴 32 준비 점검이 씁니다.
+
+    load_full_youtube_credentials 는 실패를 None 하나로만 알려 줘서 화면에는
+    "먼저 --youtube-login-full 을 실행하세요"만 남고 실제 원인(만료·갱신 거부·
+    권한 부족)은 보이지 않았습니다. 여기서는 갱신 오류를 그대로 보여 줍니다.
+    """
+    token_file = SECRETS_DIR / YOUTUBE_FULL_TOKEN_NAME
+    if not token_file.exists():
+        return False, "없음 — python publish.py --youtube-login-full 로 로그인하세요"
+    try:
+        from google.oauth2.credentials import Credentials
+        from google.auth.transport.requests import Request
+    except ImportError:
+        return False, "google-auth 미설치 — pip install -r requirements.txt"
+    try:
+        creds = Credentials.from_authorized_user_file(str(token_file), YOUTUBE_FULL_SCOPES)
+    except Exception as exc:
+        return False, f"토큰 파일을 읽지 못했습니다: {exc}"
+    if creds.expired and creds.refresh_token:
+        try:
+            creds.refresh(Request())
+        except Exception as exc:
+            detail = re.sub(r"\s+", " ", youtube_error_message(exc)).strip()
+            if "invalid_grant" in detail:
+                detail = "토큰이 만료·폐기되었습니다(invalid_grant)"
+            if len(detail) > 110:
+                detail = detail[:107] + "…"
+            return False, f"갱신 실패 — {detail}"
+        try:
+            token_file.write_text(creds.to_json(), encoding="utf-8")
+        except OSError:
+            pass
+    if creds.expired or not creds.valid:
+        return False, "만료됨 — 다시 로그인하세요"
+    missing = [scope for scope in YOUTUBE_FULL_SCOPES if scope not in (creds.scopes or [])]
+    if missing:
+        return False, "읽기·삭제 권한 없음 — --youtube-login-full 로 다시 로그인하세요"
+    return True, "유효"
+
+
+def ensure_full_youtube(cfg: dict, *, allow_login: bool = False) -> bool:
+    """읽기·삭제 토큰을 준비합니다 — 실패 사유와 다음 행동을 함께 보여 줍니다.
+
+    토큰이 없다고 조용히 끝내면 사용자는 "선택만 하고 메인 메뉴로 돌아갔다"고
+    느낍니다. allow_login=True(메뉴 32 마법사처럼 사용자가 직접 고른 자리)일
+    때만 브라우저 로그인을 제안합니다 — 테스트·자동 실행·파이프 입력에서
+    로그인 창이 떠 대기하는 일을 막기 위해서입니다.
+    """
+    ready, reason = youtube_full_status(cfg)
+    if ready:
+        return True
+    warn(f"읽기·삭제 토큰을 쓸 수 없습니다 — {reason}")
+    log("   · 예약 직후 비공개·공개 시각 확인과 실패한 예약 정리에 필요합니다.")
+    if "invalid_grant" in reason:
+        log("   · OAuth 앱이 '테스트' 상태면 7일마다 만료됩니다 — Google Cloud → OAuth 동의 화면 → 앱 게시")
+        log("     로 바꾸면 다시 로그인하지 않아도 오래 유지됩니다.")
+    if allow_login and sys.stdin.isatty() and ask_yes_no(
+            "지금 읽기·삭제 권한으로 로그인할까요? (브라우저 승인 1회)", True):
+        if youtube_full_login(cfg) and youtube_full_status(cfg)[0]:
+            return True
+        warn("로그인했지만 토큰을 확인하지 못했습니다 — 메뉴 28 에서 다시 확인하세요.")
+    else:
+        log("   · 나중에: 메뉴 28 → 읽기·삭제 권한 로그인 또는 python publish.py --youtube-login-full")
+    return False
+
+
 def youtube_full_login(cfg: dict, *, force: bool = False) -> bool:
     """공개 확인·예약 취소에 필요한 넓은 범위로 로그인해 별도 토큰을 저장합니다."""
     creds = get_youtube_credentials(cfg, interactive=True, force=force, allow_non_tty=True,
@@ -3404,7 +3471,9 @@ _INPUT_EOF = False
 
 def ask_menu(prompt: str, default: str | None = None) -> str:
     global _INPUT_EOF
-    suffix = f" [{default}]" if default is not None else ""
+    # 기본값이 없는 자리(choose_option 의 번호 선택 등)에 빈 대괄호([])가 붙지 않게 합니다.
+    # 0 처럼 falsy 인 기본값도 표시되어야 하므로 None·빈 문자열만 제외합니다.
+    suffix = f" [{default}]" if default is not None and default != "" else ""
     try:
         value = input(f"{prompt}{suffix}: ").strip()
     except EOFError:
@@ -3416,10 +3485,14 @@ def ask_menu(prompt: str, default: str | None = None) -> str:
 
 
 def ask_yes_no(prompt: str, default: bool = True) -> bool:
+    global _INPUT_EOF
     default_text = "Y/n" if default else "y/N"
     try:
         value = input(f"{prompt} [{default_text}]: ").strip().lower()
     except EOFError:
+        # 입력이 끝난 뒤에도 기본값으로 계속 물으면 반복 메뉴가 끝나지 않습니다 — 메뉴 루프가
+        # 이 플래그를 보고 종료할 수 있게 ask_menu 와 같은 표시를 남깁니다.
+        _INPUT_EOF = True
         log(f"{prompt}: 입력 없음 — 기본값 {'예' if default else '아니오'} 사용")
         return default
     if not value:
@@ -4200,6 +4273,64 @@ def implausible_option(opt: str) -> str:
     return ""
 
 
+# 표제어가 예문에서 굴절형으로 쓰이는 경우 — '이 단어가 예문에 없다'는 오탐을 줄입니다.
+_IRREGULAR_FORMS = {
+    "be": ("is", "are", "was", "were", "been", "being"),
+    "run": ("ran",), "come": ("came",), "get": ("got", "gotten"),
+    "break": ("broke", "broken"), "take": ("took", "taken"), "make": ("made",),
+    "go": ("went", "gone"), "do": ("did", "done"), "have": ("has", "had"),
+    "give": ("gave", "given"), "find": ("found",), "hold": ("held",),
+    "bring": ("brought",), "buy": ("bought",), "think": ("thought",),
+    "tell": ("told",), "send": ("sent",), "spend": ("spent",),
+    "meet": ("met",), "pay": ("paid",), "keep": ("kept",), "leave": ("left",),
+    "feel": ("felt",), "lose": ("lost",), "win": ("won",), "sit": ("sat",),
+    "stand": ("stood",), "understand": ("understood",), "write": ("wrote", "written"),
+    "speak": ("spoke", "spoken"), "choose": ("chose", "chosen"),
+    "begin": ("began", "begun"), "fall": ("fell", "fallen"), "grow": ("grew", "grown"),
+    "know": ("knew", "known"), "show": ("shown",), "drive": ("drove", "driven"),
+    "rise": ("rose", "risen"), "cut": ("cut",), "let": ("let",), "set": ("set",),
+    "put": ("put",), "read": ("read",), "cost": ("cost",), "deal": ("dealt",),
+    "mean": ("meant",), "build": ("built",), "catch": ("caught",),
+    "teach": ("taught",), "fight": ("fought",), "seek": ("sought",),
+    "sell": ("sold",), "oversee": ("oversaw", "overseen"),
+}
+
+
+def _word_forms(word: str) -> set:
+    """영어 단어의 흔한 굴절형 — 복수·3인칭·과거·진행·비교급·불규칙."""
+    w = word.lower()
+    forms = {w}
+    if not w.isalpha():
+        return forms
+    forms |= {w + "s", w + "es", w + "ed", w + "ing", w + "er", w + "est"}
+    if w.endswith("e"):
+        forms |= {w + "d", w[:-1] + "ing"}
+    if w.endswith("y") and len(w) > 1:
+        forms |= {w[:-1] + "ies", w[:-1] + "ied"}
+    if len(w) > 2 and w[-1] not in "aeiou" and w[-2] in "aeiou" and w[-3] not in "aeiou":
+        forms |= {w + w[-1] + "ed", w + w[-1] + "ing"}   # stop → stopped · planning
+    forms |= set(_IRREGULAR_FORMS.get(w, ()))
+    return forms
+
+
+def term_in_sentence(text: str, term: str) -> bool:
+    """예문 안에 표제어(또는 그 굴절형)가 있는지 — 구두점·띄어쓰기는 무시합니다.
+
+    숙어는 구성 단어가 모두 나와야 합니다(apply for → applied for,
+    run into → ran into). 판단할 수 없는 한두 글자 표제어는 통과시킵니다.
+    """
+    words = set(re.findall(r"[a-z]+", str(text or "").lower().replace("’", "'")))
+    parts = re.findall(r"[a-z]+", str(term or "").lower().replace("’", "'"))
+    if not parts or all(len(p) < 2 for p in parts):
+        return True
+    for word in parts:
+        if len(word) < 2:
+            continue
+        if not (_word_forms(word) & words):
+            return False
+    return True
+
+
 def sidecar_item_problems(items: list) -> list[str]:
     """영상 메타의 문항을 자동 점검합니다 — 검토 없이 게시해도 되는 최소 조건.
 
@@ -4238,7 +4369,31 @@ def sidecar_content_problems(items: list, kind: str) -> list[str]:
         for key, label in fields:
             if not str(it.get(key) or "").strip():
                 problems.append(f"{i}번 {label} 없음")
+        translation = str(it.get("translation") or "")
+        if translation.strip() and not re.search(r"[\uac00-\ud7a3]", translation):
+            problems.append(f"{i}번 해석이 한국어가 아님")
     return problems
+
+
+def sidecar_content_warnings(items: list, kind: str) -> list[str]:
+    """카드 내용의 품질 경고 — 막지는 않지만 학습 효과가 떨어지는 항목을 알려 줍니다."""
+    warnings: list[str] = []
+    if kind in ("unit", "idioms", "frequency"):
+        for i, it in enumerate(items, 1):
+            term = str(it.get("term") or "").strip()
+            example = str(it.get("example") or "").strip()
+            if term and example and not term_in_sentence(example, term):
+                warnings.append(f"{i}번 표제어가 예문에 없음")
+    seen: set = set()
+    for i, it in enumerate(items, 1):
+        term = str(it.get("term") or "").strip().lower()
+        if term and term in seen:
+            warnings.append(f"{i}번 표제어 중복")
+        seen.add(term)
+        example = str(it.get("example") or "").strip()
+        if len(example) > 160:
+            warnings.append(f"{i}번 예문 {len(example)}자 — 화면 넘침 위험")
+    return list(dict.fromkeys(warnings))
 
 
 # --------------------------------------------------- 쇼츠 품질 검증 ----
@@ -4282,7 +4437,7 @@ def qc_shorts_video(video: Path, *, expect_items: int | None = None,
     row = {"video": video, "title": "", "score": 0, "grade": "F",
            "checks": [], "blockers": [], "warnings": [], "info": {}, "meta": {},
            "kind": "", "item_count": 0, "theme": "", "pattern": "", "hue": 0,
-           "voices": [], "accents": []}
+           "voices": [], "accents": [], "terms": []}
 
     def check(label, weight, ok, detail="", hard=False, blocker=""):
         row["checks"].append({"label": label, "weight": weight, "ok": bool(ok),
@@ -4313,7 +4468,9 @@ def qc_shorts_video(video: Path, *, expect_items: int | None = None,
                theme=str(saved.get("theme") or ""),
                pattern=str(saved.get("pattern") or ""),
                hue=int(saved.get("hue") or 0),
-               voices=[str(v) for v in (saved.get("voices") or [])])
+               voices=[str(v) for v in (saved.get("voices") or [])],
+               terms=[str(it.get("term") or "").strip().lower()
+                      for it in items if str(it.get("term") or "").strip()])
     row["accents"] = sorted({voice_accent(v) for v in row["voices"] if voice_accent(v)})
 
     check("메타", 15, bool(items), "메타 없음" if not items else f"항목 {len(items)}개",
@@ -4335,6 +4492,8 @@ def qc_shorts_video(video: Path, *, expect_items: int | None = None,
     check("문항·내용", 20, not content_problems,
           ", ".join(dict.fromkeys(content_problems))[:120],
           hard=True, blocker="문항·내용 점검 실패")
+    # 내용 경고는 예약을 막지 않습니다 — 굴절형·길이처럼 판단이 갈리는 항목입니다.
+    row["warnings"].extend(sidecar_content_warnings(items, kind))
 
     accents = set(row["accents"])
     accents_ok = {"US", "GB"} <= accents
@@ -4403,6 +4562,7 @@ def verify_shorts_batch(videos: list[Path], *, expect_items: int | None = None,
     seen_colors: dict[tuple, str] = {}
     seen_patterns: dict[str, str] = {}
     seen_titles: dict[str, str] = {}
+    seen_terms: dict[str, str] = {}
     for row in rows:
         color = (row["theme"], row["hue"])
         if color in seen_colors and seen_colors[color] != row["video"].name:
@@ -4420,6 +4580,30 @@ def verify_shorts_batch(videos: list[Path], *, expect_items: int | None = None,
                 (row["blockers"] if strict else row["warnings"]).append(message)
             else:
                 seen_titles[title] = row["video"].name
+        # 같은 표제어가 여러 영상에 나오면 한 배치 전체의 학습 효과가 떨어집니다.
+        # 메뉴 32(strict)는 예약에서 빼고, 메뉴 33(전체 점검)은 경고로만 남깁니다.
+        # 한 영상 안에서 겹치는 경우는 "다른 영상과 중복"이 아니므로 사유를 구분합니다.
+        local_terms: set[str] = set()
+        for term in row.get("terms") or []:
+            if term in local_terms:
+                message = "같은 영상에 표제어 중복"
+                (row["blockers"] if strict else row["warnings"]).append(message)
+                continue
+            local_terms.add(term)
+            if term in seen_terms:
+                message = f"표제어 중복 — {seen_terms[term]}"
+                (row["blockers"] if strict else row["warnings"]).append(message)
+            else:
+                seen_terms[term] = row["video"].name
+    kinds: dict[str, int] = {}
+    for row in rows:
+        if row["kind"]:
+            kinds[row["kind"]] = kinds.get(row["kind"], 0) + 1
+    batch_warnings: list[str] = []
+    if len(rows) >= 6 and kinds:
+        label, most = max(kinds.items(), key=lambda kv: kv[1])
+        if most >= max(6, len(rows) - 1):
+            batch_warnings.append(f"한 종류({KIND_LABELS.get(label, label)})가 {most}편 — 구성이 단조롭습니다")
     for row in rows:
         if row["blockers"]:
             row["grade"] = "F"
@@ -4427,7 +4611,8 @@ def verify_shorts_batch(videos: list[Path], *, expect_items: int | None = None,
             "passed": [row["video"] for row in rows if not row["blockers"]],
             "blocked": [(row["video"], row["blockers"]) for row in rows if row["blockers"]],
             "average": round(sum(row["score"] for row in rows) / len(rows)) if rows else 0,
-            "expect_items": expect_items, "strict": strict}
+            "expect_items": expect_items, "strict": strict,
+            "kinds": kinds, "warnings": batch_warnings}
 
 
 def print_shorts_qc(result: dict) -> None:
@@ -4435,6 +4620,15 @@ def print_shorts_qc(result: dict) -> None:
     log("\n🔬 쇼츠 콘텐츠 품질 검증 — 업로드·수정 없이 자동 점검합니다")
     log(f"   · 점검 {result['total']}편 · 통과 {len(result['passed'])}편"
         f" · 제외 {len(result['blocked'])}편 · 평균 {result['average']}점")
+    mix = " · ".join(f"{KIND_LABELS.get(k, k)} {n}" for k, n in
+                     sorted((result.get("kinds") or {}).items(), key=lambda kv: -kv[1]))
+    if mix:
+        log(f"   · 구성: {mix}")
+    for message in result.get("warnings") or []:
+        warn(message)
+    content_warnings = sum(len(row["warnings"]) for row in result["rows"])
+    if content_warnings:
+        log(f"   · 경고 {content_warnings}건 — 예약을 막지는 않습니다(메뉴 33에서 다시 확인)")
     for row in result["rows"][:12]:
         mark = "⛔" if row["blockers"] else "✅"
         voices = "+".join(row["accents"]) or "-"
@@ -4470,6 +4664,8 @@ def write_shorts_qc_report(result: dict) -> Path | None:
         "passed": len(result["passed"]),
         "blocked": len(result["blocked"]),
         "average": result["average"],
+        "kind_mix": dict(result.get("kinds") or {}),
+        "batch_warnings": list(result.get("warnings") or []),
         "expect_items": result["expect_items"],
         "rows": [{
             "video": row["video"].name, "grade": row["grade"], "score": row["score"],
@@ -4620,8 +4816,10 @@ def quick_ten_schedule_menu(cfg: dict, count: int = 10, *,
         log(f"    - {row['video'].name} · {row['info']['duration']:.0f}초 · {row['meta']['title']}")
     if len(rows) > 3:
         log(f"    - … 외 {len(rows) - 3}편 (같은 규칙으로 예약)")
+    # 이 함수는 예약만 담당하므로 로그인 창을 띄우지 않습니다(테스트·자동 실행 포함).
     if not load_full_youtube_credentials(cfg):
         warn("실제 예약 상태 확인을 위해 먼저 python publish.py --youtube-login-full 을 실행하세요.")
+        warn("예약을 진행하지 않았습니다 — 영상만 만들려면 메뉴 32 → '예약 없이 제작만'을 고르세요.")
         return
     # 날짜·시각 모두 자동 — 내일부터 매일 오전 8시대(08:00·08:15)에 두 편씩 공개합니다.
     first_day = (datetime.now().astimezone() + timedelta(days=1)).date()
@@ -4696,10 +4894,15 @@ def quick_ten_schedule_menu(cfg: dict, count: int = 10, *,
         log(f"  · 미처리 또는 확인 필요: {when} | {row['video'].name}")
 
 
-def varied_ten_schedule_menu(cfg: dict, count: int = 10) -> None:
-    """메뉴 32-1: 영상마다 배경·무늬·목소리를 다르게 만들어 10편을 자동 예약합니다."""
+def varied_ten_schedule_menu(cfg: dict, count: int = 10, *, schedule: bool = True) -> None:
+    """메뉴 32-1: 영상마다 배경·무늬·목소리를 다르게 만들어 10편을 자동 예약합니다.
+
+    schedule=False 면 품질 검증까지만 하고 예약하지 않습니다 — 읽기·삭제 토큰이
+    없거나 지금은 올리지 않으려는 사용자가 마법사를 빠져나가지 않고 제작만 할 수
+    있게 하려는 것입니다.
+    """
     promo = cfg.get("promo", {})
-    if not cfg.get("youtube", {}).get("enabled", True):
+    if schedule and not cfg.get("youtube", {}).get("enabled", True):
         warn("YouTube가 비활성화되어 있습니다 — 메뉴 25에서 설정하세요.")
         return
     count = max(1, min(10, int(count)))
@@ -4711,7 +4914,8 @@ def varied_ten_schedule_menu(cfg: dict, count: int = 10) -> None:
         default_items = QC_REQUIRED_ITEMS
     words = ask_int("영상당 문제(카드) 수(1~5, 권장 3)", max(default_items, QC_REQUIRED_ITEMS), 1, 5)
     looks = varied_looks(cfg, count, tts=True)
-    log(f"\n🎬 새로 제작 + 자동 예약 — {count}편 · 영상마다 배경·배경색·무늬·목소리를 다르게 만듭니다")
+    header = "새로 제작 + 자동 예약" if schedule else "새로 제작 (예약 없이)"
+    log(f"\n🎬 {header} — {count}편 · 영상마다 배경·배경색·무늬·목소리를 다르게 만듭니다")
     log(f"  · 영상당 {words}문제(카드) · 미국식+영국식 각각 낭독 · 생성 직후 품질 검증")
     for i, look in enumerate(looks[:5], 1):
         voice = " + ".join(v for v in (look.get("voice"), look.get("voice2")) if v)
@@ -4719,22 +4923,39 @@ def varied_ten_schedule_menu(cfg: dict, count: int = 10) -> None:
             f" · 무늬 {look['pattern']:<9} · 목소리 {voice or '설정값'}")
     if len(looks) > 5:
         log(f"  … 외 {len(looks) - 5}편 (같은 규칙으로 서로 겹치지 않게)")
+    # 10편을 채울 콘텐츠가 남아 있는지 먼저 보여 줍니다 — 절반만 만들어지는 일을 줄입니다.
+    inventory = content_inventory()
+    usable = sorted((r for r in inventory if r["remaining"] > 0),
+                    key=lambda r: -r["remaining"])
+    if usable:
+        mix = " · ".join(f"{r['label']} {r['remaining']}" for r in usable[:5])
+        log(f"  · 남은 콘텐츠: {mix}")
+    total_remaining = sum(r["remaining"] for r in inventory)
+    if total_remaining <= 0:
+        warn("남은 콘텐츠가 없습니다 — 메뉴 29에서 수량을 확인하고 새 콘텐츠를 추가하세요.")
+    elif total_remaining < count:
+        warn(f"남은 콘텐츠가 {total_remaining}개뿐입니다 — {count}편을 다 채우지 못할 수 있습니다.")
     if not all(look.get("voice") and look.get("voice2") for look in looks):
         warn("미국식·영국식 음성을 모두 찾지 못했습니다 — 메뉴 31에서 Piper 음성 또는 "
              "Windows 영어 음성을 확인하세요.")
     # 10편을 만든 뒤에야 로그인·쿼터 문제를 알게 되면 시간을 버립니다 — 먼저 확인합니다.
-    if not load_full_youtube_credentials(cfg):
-        warn("실제 예약 상태 확인을 위해 먼저 python publish.py --youtube-login-full 을 실행하세요.")
-        return
-    quota = youtube_quota_status()
-    if int(quota.get("remaining", 0)) <= 0:
-        warn("API 업로드 한도가 소진된 것으로 보입니다 — "
-             f"초기화 {quota['reset_at'].astimezone():%m/%d %H:%M}. "
-             "10편을 만든 뒤 업로드하지 못할 수 있습니다.")
-        if not ask_yes_no("그래도 지금 만들까요?", False):
+    if schedule:
+        if not load_full_youtube_credentials(cfg):
+            warn("실제 예약 상태 확인을 위해 먼저 python publish.py --youtube-login-full 을 실행하세요.")
+            warn("예약 없이 제작만 하려면 메뉴 32 에서 '예약 없이 제작만'을 고르세요.")
             return
-    log("  · 생성한 영상은 문항·규격·오디오·미국식+영국식 음성·배경 중복을 자동 검증하고, "
-        "통과한 것만 내일부터 매일 08:00·08:15 에 2편씩 공개합니다.")
+        quota = youtube_quota_status()
+        if int(quota.get("remaining", 0)) <= 0:
+            warn("API 업로드 한도가 소진된 것으로 보입니다 — "
+                 f"초기화 {quota['reset_at'].astimezone():%m/%d %H:%M}. "
+                 "10편을 만든 뒤 업로드하지 못할 수 있습니다.")
+            if not ask_yes_no("그래도 지금 만들까요?", False):
+                return
+        log("  · 생성한 영상은 문항·규격·오디오·미국식+영국식 음성·배경 중복을 자동 검증하고, "
+            "통과한 것만 내일부터 매일 08:00·08:15 에 2편씩 공개합니다.")
+    else:
+        log("  · 생성한 영상은 문항·규격·오디오·미국식+영국식 음성·배경 중복을 자동 검증합니다. "
+            "예약은 하지 않고 파일만 남깁니다.")
     if not ask_yes_no(f"{count}편을 새로 만들까요? 사용 이력이 기록됩니다", True):
         log("생성을 취소했습니다.")
         return
@@ -4755,6 +4976,10 @@ def varied_ten_schedule_menu(cfg: dict, count: int = 10) -> None:
         return
     if len(passed) < len(videos):
         warn(f"{len(videos)}편 중 {len(passed)}편만 품질 기준을 통과했습니다 — 통과한 영상만 예약합니다.")
+    if not schedule:
+        log(f"\n📁 예약 없이 제작만 마쳤습니다 — 통과 {len(passed)}편은 assets/shorts 에 있습니다.")
+        log("   · 나중에 예약: 메뉴 32 → '10편 자동 예약(이미 만든 영상)' 또는 메뉴 12·20")
+        return
     quick_ten_schedule_menu(cfg, len(passed), videos=passed)
 
 
@@ -4871,6 +5096,67 @@ def weekly_wizard_menu(cfg: dict) -> None:
         log(f"  · 미처리 또는 확인 필요: {row['video'].name} · {when}")
     log("업로드 접수와 실제 예약 공개 상태는 다를 수 있습니다. YouTube Studio 또는 메뉴 21에서 확인하세요.")
     log("영상 파일은 유지됩니다. 중단된 항목은 YouTube Studio에서 업로드 여부 확인 후 메뉴 12에서 재예약하세요.")
+
+
+def shorts_wizard_menu(cfg: dict) -> None:
+    """메뉴 32 — 준비물을 먼저 점검하고, 방식을 골라 실행한 뒤 이 화면으로 돌아옵니다.
+
+    예전에는 읽기·삭제 토큰이 없거나 만료되면 방식을 고르는 도중 아무 설명 없이
+    메인 메뉴로 돌아가 "선택만 하고 끝난" 것처럼 보였습니다. 지금은 ① 준비 상태와
+    사유를 먼저 보여 주고 ② 그 자리에서 로그인하거나 예약 없이 제작만 하도록
+    이어서 물은 뒤 ③ 작업이 끝나면 메뉴 32 에 그대로 남아 연달아 실행할 수 있습니다.
+    """
+    global _INPUT_EOF
+    _INPUT_EOF = False
+    first = True
+    while True:
+        if not first and _INPUT_EOF:
+            return
+        first = False
+        log("\n" + "=" * 62)
+        log("📅 쇼츠 제작·품질 검증·예약 마법사 (메뉴 32)")
+        log("=" * 62)
+        log("\n🔎 제작 전 점검")
+        check_accent_voice_supply(tts_engine_of(cfg))
+        yt_ok, yt_reason = youtube_full_status(cfg)
+        (ok if yt_ok else warn)(
+            "읽기·삭제 토큰: 유효 — 예약 직후 공개 상태까지 확인합니다" if yt_ok
+            else f"읽기·삭제 토큰: {yt_reason}")
+        quota = youtube_quota_status()
+        log(f"  업로드 여유: 오늘 {quota['remaining']}건 남음(추정) · "
+            f"쿼터 초기화 {quota['reset_at'].astimezone():%m/%d %H:%M} · "
+            f"최근 24시간 {quota['recent_24h']}건")
+        log("  · 영상마다 배경 테마·색상·무늬와 미국식+영국식 목소리를 다르게 만듭니다.")
+        mode = choose_option(
+            "쇼츠 마법사",
+            [("vary", "10편 새로 제작 → 품질 검증 → 자동 예약 — 3문제·배경/색상/무늬/목소리 모두 다르게 (권장)"),
+             ("quick", "10편 자동 예약 — 이미 만든 최신 영상, 하루 2편"),
+             ("weekly", "새로 만들고 개별 검토 후 예약 — 3문제·배경/색상/무늬/목소리도 다르게"),
+             ("make", "예약 없이 제작만 — 10편 새로 만들고 품질 검증까지 (나중에 예약)"),
+             ("back", "메인 메뉴로 돌아가기")], "vary")
+        if mode == "back":
+            return
+        schedule = mode != "make"
+        if mode in ("vary", "quick") and not yt_ok:
+            log("\n  · 이 방식은 업로드 직후 예약 상태를 조회하므로 읽기·삭제 토큰이 필요합니다.")
+            yt_ok = ensure_full_youtube(cfg, allow_login=True)
+            if not yt_ok:
+                # 메인 메뉴로 내보내지 않고, 이 자리에서 예약 없이 제작할지 묻습니다.
+                if not ask_yes_no("예약 없이 제작만 할까요? (품질 검증까지 진행)", True):
+                    continue
+                mode, schedule = "vary", False
+        if _INPUT_EOF:
+            return
+        if mode == "quick":
+            quick_ten_schedule_menu(cfg)
+        elif mode == "weekly":
+            weekly_wizard_menu(cfg)
+        else:
+            varied_ten_schedule_menu(cfg, schedule=schedule)
+        if _INPUT_EOF:
+            return
+        if not ask_yes_no("메뉴 32로 돌아갈까요? (아니오 = 메인 메뉴)", True):
+            return
 
 
 def probe_video_info(video: Path) -> dict:
@@ -6610,7 +6896,7 @@ MENU_DESC: dict[str, str] = {
     "29": "종류별 콘텐츠 사용/전체/남음 수량 표로 확인",
     "30": "게시된 YouTube 영상의 제목·설명을 새 형식으로 갱신",
     "31": "TTS 엔진·목소리 선택, Piper 음성 내려받기·미리 듣기",
-    "32": "10편을 배경·배경색·무늬·목소리(미국식+영국식) 다르게 3문제씩 제작하고 품질 검증 후 예약",
+    "32": "10편을 배경·배경색·무늬·목소리(미국식+영국식) 다르게 3문제씩 제작하고 품질 검증 후 예약 (준비물이 없으면 예약 없이 제작만)",
     "33": "폴더 전체 영상의 게시 준비 상태·제외 사유를 업로드 없이 점검",
 }
 MAX_RECENT_MENUS = 5   # 메뉴 상단에 보여 줄 최근 사용 메뉴 수
@@ -7240,20 +7526,9 @@ def interactive_menu(initial: str | None = None) -> None:
             auto_plan_menu(cfg)
             continue
         if action == "32":
-            # 제작 전에 목소리 여유를 먼저 점검 — 미국식·영국식 음성이 각각 2개 미만이면 알립니다.
-            log("\n🔎 제작 전 목소리 점검")
-            check_accent_voice_supply(tts_engine_of(cfg))
-            mode = choose_option(
-                "쇼츠 마법사",
-                [("vary", "10편 새로 제작 → 품질 검증 → 자동 예약 — 3문제·배경/색상/무늬/목소리 모두 다르게 (권장)"),
-                 ("quick", "10편 자동 예약 — 이미 만든 최신 영상, 하루 2편"),
-                 ("weekly", "새로 만들고 개별 검토 후 예약 — 3문제·배경/색상/무늬/목소리도 다르게")], "vary")
-            if mode == "vary":
-                varied_ten_schedule_menu(cfg)
-            elif mode == "quick":
-                quick_ten_schedule_menu(cfg)
-            else:
-                weekly_wizard_menu(cfg)
+            # 점검 → 방식 선택 → 실행을 한 화면에서 반복합니다. 준비물이 부족해도
+            # 선택 도중 메인 메뉴로 빠지지 않고, 로그인·제작만을 그 자리에서 고릅니다.
+            shorts_wizard_menu(cfg)
             continue
         if action == "33":
             quality_audit_menu(cfg)

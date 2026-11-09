@@ -1205,6 +1205,27 @@ class MenuAndDocsTest(unittest.TestCase):
         self.assertIn("--schedules", readme)
         self.assertIn("--verify-schedules", readme)
 
+    def test_readme_lists_every_menu_group(self):
+        """묶음 이름을 코드에서 바꾸면 README 목차도 같이 바뀌어야 합니다."""
+        readme = (PROMO / "README.md").read_text(encoding="utf-8")
+        for group, _nums in publish.MENU_GROUPS:
+            self.assertIn(group, readme, f"README 에 메뉴 묶음 '{group}' 이 없습니다")
+
+    def test_readme_documents_make_only_mode(self):
+        """메뉴 32 에서 토큰이 없어도 제작만 할 수 있다는 안내가 문서에 있어야 합니다."""
+        readme = (PROMO / "README.md").read_text(encoding="utf-8")
+        self.assertIn("예약 없이 제작만", readme)
+
+    def test_ask_yes_no_marks_eof_so_menu_loop_can_exit(self):
+        """파이프 입력이 끝난 뒤 기본값으로 계속 물으면 자동 실행이 끝나지 않습니다."""
+        publish._INPUT_EOF = False
+        try:
+            with mock.patch("builtins.input", side_effect=EOFError):
+                self.assertFalse(publish.ask_yes_no("계속할까요?", False))
+            self.assertTrue(publish._INPUT_EOF)
+        finally:
+            publish._INPUT_EOF = False
+
 
 class DefaultVoiceTest(unittest.TestCase):
     """기본 목소리는 필요할 때만 계산해야 하고(불러오기 속도), 옛 이름 접근도 계속 동작해야 합니다."""
@@ -1678,6 +1699,94 @@ class ShortsQualityTest(unittest.TestCase):
         self.assertEqual(result["total"], 2)
         self.assertTrue(any("배경색 중복" in w for w in result["rows"][1]["warnings"]))
 
+    def test_term_in_sentence_accepts_inflections(self):
+        pairs = (("We ran into a technical problem.", "run into"),
+                 ("She applied for the position.", "apply for"),
+                 ("The copy machine broke down again.", "break down"),
+                 ("It all comes down to planning.", "come down to"),
+                 ("The ceremony is about to begin.", "be about to"))
+        for text, term in pairs:
+            self.assertTrue(publish.term_in_sentence(text, term), f"{term} · {text}")
+        self.assertFalse(publish.term_in_sentence("We discussed the budget.", "run into"))
+
+    def test_content_warnings_flag_duplicate_and_long_example(self):
+        items = [
+            {"term": "run into", "meaning": "우연히 만나다",
+             "example": "We ran into an old friend.", "translation": "우리는 옛 친구를 우연히 만났다."},
+            {"term": "run into", "meaning": "우연히 만나다",
+             "example": "We ran into " + "a very long sentence " * 10,
+             "translation": "우리는 아주 긴 문장을 만났다."},
+        ]
+        warnings = publish.sidecar_content_warnings(items, "idioms")
+        self.assertTrue(any("표제어 중복" in w for w in warnings))
+        self.assertTrue(any("화면 넘침" in w for w in warnings))
+        self.assertFalse(any("표제어가 예문에 없음" in w for w in warnings))
+
+    def test_content_warnings_report_missing_term(self):
+        items = [{"term": "relocate", "meaning": "이전하다",
+                  "example": "The office moved downtown.", "translation": "사무실이 시내로 옮겼다."}]
+        self.assertTrue(any("표제어가 예문에 없음" in w
+                            for w in publish.sidecar_content_warnings(items, "unit")))
+        # 퀵즈형은 예문에 표제어가 없어도 정상입니다.
+        self.assertEqual(publish.sidecar_content_warnings(items, "grammar"), [])
+
+    def test_english_only_translation_is_blocked(self):
+        items = [{"term": "word", "meaning": "뜻", "example": "Example.", "translation": "Example."}]
+        self.assertTrue(any("한국어가 아님" in p
+                            for p in publish.sidecar_content_problems(items, "unit")))
+
+    def test_qc_reports_content_warning_without_blocking(self):
+        video = self.make_video("warn.mp4")
+        meta = json.loads(video.with_suffix(".json").read_text(encoding="utf-8"))
+        meta["kind"] = "unit"
+        meta["items"] = [{"term": "relocate", "meaning": "이전하다", "ipa": "",
+                          "example": "The office moved downtown.",
+                          "translation": "사무실이 시내로 옮겼다."}]
+        video.with_suffix(".json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+        row = self.qc(video, expect_items=1, strict=True)
+        self.assertEqual(row["blockers"], [])
+        self.assertTrue(any("표제어가 예문에 없음" in w for w in row["warnings"]))
+        self.assertEqual(row["score"], 100)
+
+    def test_strict_batch_blocks_repeated_terms(self):
+        first = self.make_video("a.mp4", theme="neon", hue=36)
+        second = self.make_video("b.mp4", theme="mint", hue=72)
+        info = {"width": 1080, "height": 1920, "duration": 45, "has_audio": True}
+        with mock.patch.object(publish, "probe_video_info", return_value=info), \
+                mock.patch.object(publish, "probe_mean_volume", return_value=-18.0), \
+                mock.patch.object(publish, "posted_platforms", return_value={}):
+            strict = publish.verify_shorts_batch([first, second], expect_items=3, strict=True)
+            loose = publish.verify_shorts_batch([first, second], expect_items=3, strict=False)
+        self.assertTrue(any("표제어 중복" in b for b in strict["blocked"][0][1]))
+        self.assertEqual(loose["blocked"], [])
+        self.assertTrue(any("표제어 중복" in w for w in loose["rows"][1]["warnings"]))
+
+    def test_batch_distinguishes_within_video_duplicates(self):
+        video = self.make_video("dup.mp4")
+        meta = json.loads(video.with_suffix(".json").read_text(encoding="utf-8"))
+        meta["kind"] = "unit"
+        meta["items"] = [dict(meta["items"][0], term="run into"),
+                         dict(meta["items"][1], term="run into"),
+                         dict(meta["items"][2], term="apply for")]
+        video.with_suffix(".json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+        info = {"width": 1080, "height": 1920, "duration": 45, "has_audio": True}
+        with mock.patch.object(publish, "probe_video_info", return_value=info), \
+                mock.patch.object(publish, "probe_mean_volume", return_value=-18.0), \
+                mock.patch.object(publish, "posted_platforms", return_value={}):
+            result = publish.verify_shorts_batch([video], expect_items=3, strict=True)
+        self.assertTrue(any("같은 영상에 표제어 중복" in b for _v, items in result["blocked"] for b in items))
+        self.assertFalse(any("표제어 중복 — dup.mp4" in b for _v, items in result["blocked"] for b in items))
+
+    def test_batch_warns_when_one_kind_fills_the_batch(self):
+        videos = [self.make_video(f"k{i}.mp4", theme="neon", hue=36 + i) for i in range(6)]
+        info = {"width": 1080, "height": 1920, "duration": 45, "has_audio": True}
+        with mock.patch.object(publish, "probe_video_info", return_value=info), \
+                mock.patch.object(publish, "probe_mean_volume", return_value=-18.0), \
+                mock.patch.object(publish, "posted_platforms", return_value={}):
+            result = publish.verify_shorts_batch(videos, expect_items=3, strict=False)
+        self.assertEqual(result["kinds"], {"paraphrase": 6})
+        self.assertTrue(any("단조롭습니다" in w for w in result["warnings"]))
+
     def test_report_records_scores(self):
         row = self.qc(self.make_video(), expect_items=3, strict=True)
         target = self.dir / "shorts_qc.json"
@@ -1689,6 +1798,91 @@ class ShortsQualityTest(unittest.TestCase):
         saved = json.loads(target.read_text(encoding="utf-8"))
         self.assertEqual(saved["average"], 100)
         self.assertEqual(saved["rows"][0]["accents"], ["GB", "US"])
+
+
+class Menu32WizardTest(unittest.TestCase):
+    """메뉴 32 — 준비물이 부족해도 선택 도중 메인 메뉴로 빠지지 않아야 합니다."""
+
+    CFG = {"youtube": {"enabled": True}, "promo": {}}
+
+    def quota(self):
+        return {"remaining": 6, "reset_at": datetime.now().astimezone(), "recent_24h": 0}
+
+    def test_full_token_status_reports_refresh_failure(self):
+        with tempfile.TemporaryDirectory() as td:
+            secrets = Path(td)
+            (secrets / publish.YOUTUBE_FULL_TOKEN_NAME).write_text(json.dumps({
+                "token": "x", "refresh_token": "r", "client_id": "c", "client_secret": "s",
+                "token_uri": "https://oauth2.googleapis.com/token",
+                "scopes": publish.YOUTUBE_FULL_SCOPES,
+                "expiry": "2020-01-01T00:00:00Z"}), encoding="utf-8")
+            with mock.patch.object(publish, "SECRETS_DIR", secrets), \
+                    mock.patch("google.auth.transport.requests.Request",
+                               side_effect=Exception("invalid_grant: Token has been expired or revoked")):
+                ready, reason = publish.youtube_full_status({})
+        self.assertFalse(ready)
+        # 예전에는 None 만 돌려줘 화면에 이유가 없었습니다.
+        self.assertIn("갱신 실패", reason)
+
+    def test_ensure_full_youtube_logs_in_on_the_spot(self):
+        with mock.patch.object(publish, "youtube_full_status",
+                               side_effect=[(False, "갱신 실패"), (True, "유효")]), \
+                mock.patch.object(publish, "youtube_full_login", return_value=True) as login, \
+                mock.patch.object(publish.sys, "stdin", types.SimpleNamespace(isatty=lambda: True)), \
+                mock.patch.object(publish, "ask_yes_no", return_value=True):
+            self.assertTrue(publish.ensure_full_youtube({}, allow_login=True))
+        login.assert_called_once()
+
+    def test_ensure_full_youtube_never_opens_browser_by_default(self):
+        with mock.patch.object(publish, "youtube_full_status", return_value=(False, "갱신 실패")), \
+                mock.patch.object(publish, "youtube_full_login") as login, \
+                mock.patch.object(publish.sys, "stdin", types.SimpleNamespace(isatty=lambda: True)), \
+                mock.patch.object(publish, "ask_yes_no", return_value=True):
+            self.assertFalse(publish.ensure_full_youtube({}))
+        login.assert_not_called()
+
+    def test_make_only_mode_never_schedules(self):
+        looks = [{"theme": "neon", "pattern": "bokeh", "voice": "a", "voice2": "b"}]
+        videos = [Path("v0.mp4")]
+        with mock.patch.object(publish, "ask_int", return_value=3), \
+                mock.patch.object(publish, "ask_yes_no", return_value=True), \
+                mock.patch.object(publish, "varied_looks", return_value=looks), \
+                mock.patch.object(publish, "load_full_youtube_credentials") as full, \
+                mock.patch.object(publish, "youtube_quota_status") as quota, \
+                mock.patch.object(publish, "run_auto_plan", return_value=videos), \
+                mock.patch.object(publish, "verify_shorts_batch",
+                                  return_value={"passed": videos, "blocked": [], "rows": [],
+                                                "total": 1, "average": 100}), \
+                mock.patch.object(publish, "print_shorts_qc"), \
+                mock.patch.object(publish, "write_shorts_qc_report", return_value=None), \
+                mock.patch.object(publish, "quick_ten_schedule_menu") as quick:
+            publish.varied_ten_schedule_menu(self.CFG, 1, schedule=False)
+        full.assert_not_called()
+        quota.assert_not_called()
+        quick.assert_not_called()
+
+    def test_wizard_stays_without_token_until_user_leaves(self):
+        answers = iter(["vary", "back"])
+        with mock.patch.object(publish, "check_accent_voice_supply", return_value=True), \
+                mock.patch.object(publish, "youtube_full_status", return_value=(False, "갱신 실패")), \
+                mock.patch.object(publish, "youtube_quota_status", return_value=self.quota()), \
+                mock.patch.object(publish, "choose_option", side_effect=lambda *a, **k: next(answers)), \
+                mock.patch.object(publish.sys, "stdin", types.SimpleNamespace(isatty=lambda: False)), \
+                mock.patch.object(publish, "ask_yes_no", return_value=False), \
+                mock.patch.object(publish, "varied_ten_schedule_menu") as varied:
+            publish.shorts_wizard_menu(self.CFG)
+        # 토큰이 없어도 메인으로 빠지지 않고, 사용자가 'back' 을 고를 때만 돌아갑니다.
+        varied.assert_not_called()
+
+    def test_wizard_runs_chosen_mode_then_returns_to_wizard(self):
+        with mock.patch.object(publish, "check_accent_voice_supply", return_value=True), \
+                mock.patch.object(publish, "youtube_full_status", return_value=(True, "유효")), \
+                mock.patch.object(publish, "youtube_quota_status", return_value=self.quota()), \
+                mock.patch.object(publish, "choose_option", return_value="make"), \
+                mock.patch.object(publish, "ask_yes_no", return_value=False), \
+                mock.patch.object(publish, "varied_ten_schedule_menu") as varied:
+            publish.shorts_wizard_menu(self.CFG)
+        varied.assert_called_once_with(self.CFG, schedule=False)
 
 
 if __name__ == "__main__":

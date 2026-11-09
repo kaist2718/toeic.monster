@@ -18,7 +18,7 @@
    켜지지 않는 경우(모두 조용히 종료):
      1. TRACKER 가 비어 있거나 http(s) 주소가 아닐 때
      2. 파일을 `file://` 로 열었을 때 — 로컬 확인이 통계에 섞이지 않도록
-     3. 브라우저의 추적 금지(Do Not Track)가 켜져 있을 때
+     3. 브라우저의 추적 금지(Do Not Track) 또는 전역 프라이버시 제어(GPC)가 켜져 있을 때
      4. 같은 페이지에서 이미 넣었을 때(중복 삽입 방지)
 
    대시보드: https://visitor-analytics-a5bp.onrender.com
@@ -40,8 +40,12 @@
   /* 2) 로컬(file://)에서는 보내지 않습니다 */
   if (location.protocol !== 'http:' && location.protocol !== 'https:') return;
 
-  /* 3) 추적 금지 설정을 존중합니다 */
-  if (navigator.doNotTrack === '1' || window.doNotTrack === '1' || navigator.msDoNotTrack === '1') return;
+  /* 3) 추적 금지 설정을 존중합니다.
+     Do Not Track 은 브라우저마다 표기가 다릅니다 — Chrome·Safari 는 "1",
+     Firefox 는 예전에 "yes" 를 돌려주므로 둘 다 받아들입니다. 전역 프라이버시
+     제어(GPC, California CPRA)를 켠 브라우저도 추적하지 않습니다. */
+  var dnt = navigator.doNotTrack || window.doNotTrack || navigator.msDoNotTrack;
+  if (dnt === '1' || dnt === 'yes' || navigator.globalPrivacyControl === true) return;
 
   /* 4) 중복 삽입 방지 */
   if (document.querySelector('script[data-visitor-analytics]')) return;
