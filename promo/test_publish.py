@@ -1908,6 +1908,44 @@ class Menu32WizardTest(unittest.TestCase):
         return {"remaining": 6, "reset_at": datetime.now().astimezone(), "recent_24h": 0}
 
     def test_full_token_status_reports_refresh_failure(self):
+        # google-auth 는 선택 의존성입니다. CI 의 가벼운 테스트 환경처럼 설치되지
+        # 않은 곳에서도 갱신 실패 경로를 검사하도록 최소 가짜 모듈을 넣습니다.
+        class FakeCredentials:
+            expired = True
+            refresh_token = "r"
+            valid = False
+            scopes = list(publish.YOUTUBE_FULL_SCOPES)
+
+            @classmethod
+            def from_authorized_user_file(cls, *args, **kwargs):
+                return cls()
+
+        class FakeRequest:
+            def __init__(self):
+                raise Exception("invalid_grant: Token has been expired or revoked")
+
+        google = types.ModuleType("google")
+        google.__path__ = []  # type: ignore[attr-defined]
+        oauth2 = types.ModuleType("google.oauth2")
+        credentials = types.ModuleType("google.oauth2.credentials")
+        credentials.Credentials = FakeCredentials  # type: ignore[attr-defined]
+        auth = types.ModuleType("google.auth")
+        transport = types.ModuleType("google.auth.transport")
+        requests = types.ModuleType("google.auth.transport.requests")
+        requests.Request = FakeRequest  # type: ignore[attr-defined]
+        google.oauth2 = oauth2  # type: ignore[attr-defined]
+        oauth2.credentials = credentials  # type: ignore[attr-defined]
+        google.auth = auth  # type: ignore[attr-defined]
+        auth.transport = transport  # type: ignore[attr-defined]
+        transport.requests = requests  # type: ignore[attr-defined]
+        fake_google = {
+            "google": google,
+            "google.oauth2": oauth2,
+            "google.oauth2.credentials": credentials,
+            "google.auth": auth,
+            "google.auth.transport": transport,
+            "google.auth.transport.requests": requests,
+        }
         with tempfile.TemporaryDirectory() as td:
             secrets = Path(td)
             (secrets / publish.YOUTUBE_FULL_TOKEN_NAME).write_text(json.dumps({
@@ -1915,9 +1953,8 @@ class Menu32WizardTest(unittest.TestCase):
                 "token_uri": "https://oauth2.googleapis.com/token",
                 "scopes": publish.YOUTUBE_FULL_SCOPES,
                 "expiry": "2020-01-01T00:00:00Z"}), encoding="utf-8")
-            with mock.patch.object(publish, "SECRETS_DIR", secrets), \
-                    mock.patch("google.auth.transport.requests.Request",
-                               side_effect=Exception("invalid_grant: Token has been expired or revoked")):
+            with mock.patch.dict(sys.modules, fake_google), \
+                    mock.patch.object(publish, "SECRETS_DIR", secrets):
                 ready, reason = publish.youtube_full_status({})
         self.assertFalse(ready)
         # 예전에는 None 만 돌려줘 화면에 이유가 없었습니다.
