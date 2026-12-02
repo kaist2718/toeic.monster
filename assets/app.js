@@ -1683,6 +1683,168 @@
     openGuide();
   });
 
+  // ---------- 오늘의 영어: 회화 · 1분 독해 · 10초 말하기 · 콜로케이션 · 단어 가족 ----------
+  // 홈 카드와 promo/ 쇼츠가 같은 데이터를 씁니다 — 사이트를 고치면 영상도 따라갑니다.
+  function hideDailySection(el) {
+    var sec = el && el.closest ? el.closest(".home-section") : null;
+    if (sec) sec.hidden = true;
+  }
+
+  function renderDailyConversation() {
+    var card = document.getElementById("dailyConvCard");
+    if (!card) return;
+    var sits = (typeof EXTRA === "object" && EXTRA && EXTRA.situations) || [];
+    if (!sits.length) { hideDailySection(card); return; }
+    var sec = card.closest ? card.closest(".home-section") : null;
+    if (sec) sec.hidden = false;
+    var s = sits[dayOfYearNow() % sits.length];
+    var spoken = [];
+    var lines = (s.lines || []).map(function (ln) {
+      var who = ln[0] || "";
+      var text = ln[2] || ln[1] || "";
+      spoken.push(text);
+      return '<li><b>' + esc(who) + '</b> ' + esc(text) + '</li>';
+    }).join("");
+    var key = s.quiz && s.quiz[0] && s.quiz[0].a ? s.quiz[0].a : "";
+    card.innerHTML =
+      '<span class="daily-tag">' + esc(s.theme || "회화") + '</span>' +
+      '<div class="daily-title">' + esc(s.title || "") + '</div>' +
+      '<ul class="daily-list" lang="en">' + lines + '</ul>' +
+      (key ? '<div class="daily-ko">핵심 표현: <b lang="en">' + esc(key) + '</b></div>' : "") +
+      '<div class="daily-actions">' + ttsBtn(spoken.join(" "), "대화 듣기") +
+      '<a class="btn" href="conversation/">회화 교재 보기</a></div>';
+  }
+
+  // 복수 지문에서 오늘의 문제(q0) 근거가 있는 지문을 골라 보여 줍니다.
+  // (쇼츠의 _reading_excerpt 와 같은 규칙 — 200자 절단으로 근거가 사라지지 않게)
+  function dailyReadingText(passages, q) {
+    var list = (passages || []).filter(function (p) { return p && p.text; });
+    if (!list.length) return "";
+    var full = list.map(function (p) { return p.text; }).join(" ");
+    var stop = { the: 1, and: 1, for: 1, with: 1, that: 1, this: 1, from: 1, your: 1,
+      will: 1, have: 1, has: 1, are: 1, was: 1, were: 1, once: 1, when: 1, about: 1,
+      into: 1, than: 1, then: 1, them: 1, they: 1, their: 1, there: 1, here: 1, such: 1,
+      only: 1, also: 1, more: 1, most: 1, not: 1, but: 1, all: 1, any: 1, can: 1,
+      may: 1, must: 1, should: 1, which: 1, what: 1, who: 1, why: 1, how: 1, its: 1,
+      our: 1, you: 1, use: 1, used: 1, using: 1 };
+    var words = (String((q && q.why) || "") + " " + String((q && q.a) || ""))
+      .match(/\$?\d[\d,.]*|[A-Za-z][A-Za-z'-]{2,}/g) || [];
+    var tokens = words.map(function (w) { return w.toLowerCase().replace(/[.,]+$/, ""); })
+      .filter(function (w, i, a) { return !stop[w] && a.indexOf(w) === i; });
+    // 해설이 한국어뿐인 문제는 발문의 한국어와 지문 라벨을 맞춰 근거 지문을 고릅니다.
+    var koStop = { 무엇: 1, 어떤: 1, 언제: 1, 누구: 1, 어디: 1, 다음: 1, 대한: 1,
+      관한: 1, 것은: 1, 하는: 1, 있는: 1, 옳은: 1, 알맞은: 1, 가장: 1, 몇: 1, 사람은: 1 };
+    var ko = (String((q && q.q) || "").match(/[가-힣]{2,}/g) || [])
+      .filter(function (w) { return !koStop[w]; });
+    var best = list[0], bestScore = -1;
+    list.forEach(function (p) {
+      var low = String(p.text).toLowerCase(), score = 0;
+      tokens.forEach(function (t) { if (low.indexOf(t) >= 0) score++; });
+      var labelWords = (String(p.label || "").match(/[가-힣]{2,}/g) || []);
+      var korean = 0;
+      ko.forEach(function (t) {
+        if (labelWords.some(function (w) { return w.indexOf(t) >= 0 || t.indexOf(w) >= 0; })) korean++;
+      });
+      score = score * 10 + korean;
+      if (score > bestScore) { bestScore = score; best = p; }
+    });
+    var text = bestScore > 0 ? String(best.text) : full;
+    if (text.length <= 240) return text;
+    var low = text.toLowerCase(), pos = -1;
+    tokens.forEach(function (t) {
+      var i = low.indexOf(t);
+      if (i >= 0 && (pos < 0 || i < pos)) pos = i;
+    });
+    if (pos < 0) return text.slice(0, 237) + "…";
+    var start = Math.max(0, pos - 60);
+    if (start) {
+      var space = text.lastIndexOf(" ", start);
+      if (space >= 0) start = space + 1;
+    }
+    var end = Math.min(text.length, start + 240);
+    if (end < text.length) {
+      var cut = text.lastIndexOf(" ", end);
+      if (cut > start) end = cut;
+    }
+    return (start ? "…" : "") + text.slice(start, end) + (end < text.length ? "…" : "");
+  }
+
+  function renderDailyReading() {
+    var card = document.getElementById("dailyReadingCard");
+    if (!card) return;
+    var parts = (typeof EXTRA === "object" && EXTRA && EXTRA.part7) || [];
+    var r = null;
+    if (parts.length) {
+      var p = parts[dayOfYearNow() % parts.length];
+      var q0 = (p.qs || [])[0] || {};
+      r = { type: p.type || "Part 7", title: p.title || "",
+            text: dailyReadingText(p.passages, q0), q: q0.q || "", a: q0.a || "" };
+    } else {
+      var list = window.READING_MINI || [];
+      if (!list.length) { hideDailySection(card); return; }
+      r = list[dayOfYearNow() % list.length];
+    }
+    var sec = card.closest ? card.closest(".home-section") : null;
+    if (sec) sec.hidden = false;
+    card.innerHTML =
+      '<span class="daily-tag">' + esc(r.type || "지문") + '</span>' +
+      '<div class="daily-title">' + esc(r.title || "") + '</div>' +
+      '<p class="daily-en" lang="en">' + esc(r.text || "") + ttsBtn(r.text, "지문 듣기") + '</p>' +
+      '<p class="daily-ko">Q. ' + esc(r.q || "") + '</p>' +
+      '<details><summary>정답 보기</summary><p class="daily-ko"><b>' + esc(r.a || "") + '</b></p></details>' +
+      '<div class="daily-actions"><a class="btn" href="guides/part-7-double-passage.html">지문 더 보기</a></div>';
+  }
+
+  function renderDailySpeak() {
+    var card = document.getElementById("dailySpeakCard");
+    if (!card) return;
+    var list = window.SPEAKING_PROMPTS || [];
+    if (!list.length) { hideDailySection(card); return; }
+    var p = list[dayOfYearNow() % list.length];
+    var prompt = p[0] || "";
+    var keys = String(p[1] || "").split(",").map(function (x) { return x.trim(); }).filter(Boolean);
+    card.innerHTML =
+      '<span class="daily-tag">Speaking · 10초</span>' +
+      '<div class="daily-title" lang="en">' + esc(prompt) + ttsBtn(prompt, "질문 듣기") + '</div>' +
+      '<div class="wf-chips">' + keys.map(function (k) {
+        return '<span class="wf-chip" lang="en">' + esc(k) + '</span>';
+      }).join("") + '</div>' +
+      '<p class="daily-ko">키워드를 모두 넣어 10초 동안 말해 보세요. 녹음해 다시 들으면 더 좋습니다.</p>' +
+      '<div class="daily-actions"><a class="btn" href="conversation/">말하기 교재</a></div>';
+  }
+
+  function renderDailyCollocation() {
+    var card = document.getElementById("dailyColloCard");
+    if (!card) return;
+    var list = window.COLLOCATIONS || [];
+    if (!list.length) { hideDailySection(card); return; }
+    var c = list[dayOfYearNow() % list.length];
+    card.innerHTML =
+      '<span class="daily-tag">함께 쓰는 표현</span>' +
+      '<div class="daily-title" lang="en">' + esc(c.phrase || "") + ttsBtn(c.phrase, "표현 듣기") + '</div>' +
+      '<div class="daily-ko">' + esc(c.ko || "") + '</div>' +
+      '<p class="daily-en" lang="en">' + esc(c.ex || "") + ttsBtn(c.ex, "예문 듣기") + '</p>' +
+      '<div class="daily-ko">' + esc(c.exKo || "") + '</div>' +
+      '<div class="daily-actions"><a class="btn" href="units/">단어장 보기</a></div>';
+  }
+
+  function renderWordFamily() {
+    var card = document.getElementById("wordFamilyCard");
+    if (!card) return;
+    var list = window.WORD_FAMILIES || [];
+    if (!list.length) { hideDailySection(card); return; }
+    var f = list[dayOfYearNow() % list.length];
+    var forms = (f.forms || []).map(function (w) {
+      return '<span class="wf-chip" lang="en">' + esc(w) + '</span>';
+    }).join("");
+    card.innerHTML =
+      '<span class="daily-tag">단어 가족 · ' + esc(f.root || "") + '</span>' +
+      '<div class="wf-chips">' + forms + '</div>' +
+      (f.ex ? '<p class="daily-en" lang="en">' + esc(f.ex) + ttsBtn(f.ex, "예문 듣기") + '</p>' : "") +
+      '<p class="daily-ko">같은 어근에서 품사만 바뀝니다. Part 5 어형 문제는 빈칸 자리의 품사로 답을 고릅니다.</p>' +
+      '<div class="daily-actions"><a class="btn" href="grammar/cheatsheet.html">어형 요약 보기</a></div>';
+  }
+
   // 빈출 구동사·숙어
   var IDIOMS = window.VOCAB_IDIOMS || [];
   var IDIOM_PAGE = 12;
@@ -3380,6 +3542,8 @@
     // 읽기·듣기 라이브러리(연재 지문)도 이때 함께 받아 둡니다.
     if (EXTRA.library && EXTRA.library.length) LIBRARY = EXTRA.library;
     renderLibrary();
+    renderDailyConversation();
+    renderDailyReading();
   }
 
   // ---------- Part 6 장문 공란 ----------
@@ -4014,6 +4178,11 @@
     renderQuotes();
     renderMotivation();
     renderGrammarTip();
+    renderDailyConversation();
+    renderDailyReading();
+    renderDailySpeak();
+    renderDailyCollocation();
+    renderWordFamily();
     renderIdioms(document.getElementById("idiomSearch") ? document.getElementById("idiomSearch").value : "");
     renderQuests();
     renderBadges();

@@ -1795,6 +1795,43 @@
   .gt-ex { font-size: 14px; font-style: italic; margin-top: 8px; }
   .gt-ko { font-size: 12.5px; color: var(--text-muted); margin-top: 4px; }
 
+  /* 오늘의 영어 — 회화·독해·말하기·콜로케이션·단어 가족 */
+  .daily-card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 20px 22px;
+  }
+  .daily-tag {
+    display: inline-block;
+    font-size: 11px;
+    font-weight: 800;
+    color: var(--primary);
+    background: var(--soft-blue);
+    border: 1px solid var(--border);
+    border-radius: 99px;
+    padding: 3px 10px;
+    margin-bottom: 10px;
+  }
+  .daily-title { font-size: 17px; font-weight: 800; color: var(--primary-dark); }
+  .daily-en { font-size: 14px; line-height: 1.55; margin-top: 8px; }
+  .daily-ko { font-size: 12.5px; color: var(--text-muted); margin-top: 6px; }
+  .daily-list { list-style: none; margin: 10px 0 0; padding: 0; }
+  .daily-list li { font-size: 13.5px; line-height: 1.5; margin: 5px 0; }
+  .daily-list b { display: inline-block; min-width: 20px; color: var(--primary); }
+  .daily-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+  .daily-card details { margin-top: 10px; }
+  .daily-card summary { cursor: pointer; font-size: 13px; font-weight: 700; color: var(--primary); min-height: 44px; padding: 12px 0; box-sizing: border-box; }
+  .wf-chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+  .wf-chip {
+    background: var(--soft-blue);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 3px 10px;
+    font-size: 12.5px;
+    font-weight: 700;
+  }
+
   /* 빈출 구동사·숙어 */
   .idiom-grid {
     display: grid;

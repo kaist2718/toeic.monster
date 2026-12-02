@@ -18,7 +18,7 @@ Ken Burns 줌 효과와 슬라이드 간 크로스페이드, 선택적으로 영
   python make_shorts.py --unit 1 --allow-repeat      # 이미 쓴 단어도 다시 사용
   python make_shorts.py --unit 1 --single-voice      # 한 목소리만
   python make_shorts.py --unit 1 --voice2 none       # 두 번째 목소리 끄기
-  python make_shorts.py --idioms --words 5           # 숙어 126선에서 5개 (→ assets/shorts/idioms_*_shorts.mp4)
+  python make_shorts.py --idioms --words 5           # 숙어 126선+시즌 2에서 5개 (→ assets/shorts/idioms_*_shorts.mp4)
   python make_shorts.py --idioms --index 0 --bg mint # 숙어 목록의 특정 순번만
 
 음성 기본값은 **두 목소리**입니다 — 같은 단어·예문을 **미국식 한 번, 영국식 한 번** 읽습니다. 음성 길이가
@@ -936,9 +936,15 @@ OUTRO_SEC = 3.0   # 아웃로(CTA) 슬라이드 길이(초) — --outro-sec 으�
 # 종류별 인트로 큰 제목 · 안내 줄
 KIND_HOOKS = {
     "unit":      ("TOEIC 필수 어휘", "발음 · 예문 · 해석까지"),
-    "idioms":    ("TOEIC 빈출 숙어", "구동사 · 숙어 126선"),
+    "idioms":    ("TOEIC 빈출 숙어", "구동사 · 숙어 표현"),
     "frequency": ("TOEIC 빈출 어휘", "빈출 어휘 200선"),
     "paraphrase": ("TOEIC 동의어 치환 퀴즈", "동의어 퀴즈 200문제"),
+    "conv":      ("TOEIC 상황 회화", "상황 → 표현 → 바로 쓰기"),
+    "reading":   ("TOEIC 1분 독해", "지문 → 문제 → 근거"),
+    "lc":        ("TOEIC LC 실전", "듣고 → 문제 → 근거"),
+    "collo":     ("TOEIC 콜로케이션", "함께 쓰는 표현으로 암기"),
+    "speak":     ("TOEIC 10초 말하기", "키워드 → 문장 → 말하기"),
+    "wordfam":   ("TOEIC 단어 가족", "한 어근으로 4개 단어"),
 }
 
 
@@ -1433,11 +1439,17 @@ def render_quiz_question(idx: int, total: int, rank: int, q: dict,
     letters = "ABCD"
     for oi, opt in enumerate(q["opts"][:4]):
         label = f"{letters[oi]}. {opt}"
-        opt_font = load_font(font_path, 54, bold=True)
-        while text_width(draw, label, opt_font) > W - 280 and opt_font.size > 32:
+        # 회화·독해 보기는 문장이라 한 줄에 안 들어갑니다 — 두 줄까지 접어 넣습니다.
+        opt_font = load_font(font_path, 50, bold=True)
+        opt_lines = wrap_phrases(label, "", opt_font, W - 300, draw)
+        while len(opt_lines) > 2 and opt_font.size > 28:
             opt_font = load_font(font_path, opt_font.size - 4, bold=True)
+            opt_lines = wrap_phrases(label, "", opt_font, W - 300, draw)
         draw.rounded_rectangle([100, y, W - 100, y + 148], radius=32, fill=(255, 255, 255, 30))
-        draw_text_rich(draw, label, opt_font, (255, 255, 255), y=y + 40, x=150)
+        line_y = y + (30 if len(opt_lines) > 1 else 46)
+        for line in opt_lines[:2]:
+            draw_text_rich(draw, line, opt_font, (255, 255, 255), y=line_y, x=150)
+            line_y += opt_font.size + 12
         y += 168
 
     # ── 푸터 ──
@@ -2014,8 +2026,12 @@ def build_ambient(dur: float, tmp: Path) -> Path | None:
 
 
 # ---------------------------------------------------------------- main ----
-def quiz_item_ok(item: list) -> bool:
-    """검토 없이 게시해도 되는 문항인지 — 보기 4개(중복 없음)·정답 1개·해설·문제 본문."""
+def quiz_item_ok(item: list, kind: str = "") -> bool:
+    """검토 없이 게시해도 되는 문항인지 — 보기 4개(중복 없음)·정답 1개·해설·문제 본문.
+
+    문법 문제는 "furnitures" 같은 일부러 틀린 형태가 정상적인 오답 보기이므로
+    실제 쓰임 검사에서 제외하고, 보기 개수·정답·해설만 확인합니다.
+    """
     if len(item) < 9 or not isinstance(item[8], dict):
         return False
     q = item[8]
@@ -2024,7 +2040,7 @@ def quiz_item_ok(item: list) -> bool:
     body = str(q.get("sentence") or "").strip() or str(q.get("note") or "").strip()
     try:   # 오답 보기가 실제로 쓰는 형태인지도 확인합니다(규칙은 publish 한 곳에 있습니다).
         from publish import implausible_option
-        if any(implausible_option(o) for o in opts):
+        if kind != "grammar" and any(implausible_option(o) for o in opts):
             return False
     except ImportError:   # 단독 실행 시에는 보기·정답·해설만 확인합니다
         pass
@@ -2038,7 +2054,7 @@ def select_content(pool: list, kind: str, count: int, rng: random.Random) -> lis
         return sorted(pool, key=lambda w: int(re.search(r"\d+", str(w[0])).group()))[:1]
     if is_quiz_kind(kind):
         # 보기·정답·해설이 온전한 문항만 씁니다 — 사용자가 문항을 검토하지 않아도 되도록.
-        clean = [w for w in pool if quiz_item_ok(w)]
+        clean = [w for w in pool if quiz_item_ok(w, kind)]
         if clean:
             pool = clean
     first = rng.choice(pool)
@@ -2046,7 +2062,27 @@ def select_content(pool: list, kind: str, count: int, rng: random.Random) -> lis
         topic = first[8].get("tag")
         pool = [w for w in pool if len(w) > 8 and w[8].get("tag") == topic]
     others = [w for w in pool if w is not first]
-    return [first] + rng.sample(others, min(max(0, count - 1), len(others)))
+    # 같은 과·지문·구절이 한 영상에 두 번 나오면 학습 효과도 떨어지고
+    # 엄격 QC(같은 영상에 표제어 중복)에서도 제외됩니다 — 표제어마다 하나씩 고릅니다.
+    by_term: dict[str, list] = {}
+    for w in others:
+        by_term.setdefault(str(w[0]), []).append(w)
+    terms = list(by_term)
+    rng.shuffle(terms)
+    picked = [first]
+    chosen = {id(first)}
+    for term in terms:
+        if len(picked) >= count:
+            break
+        if term == str(first[0]):
+            continue
+        w = rng.choice(by_term[term])
+        picked.append(w)
+        chosen.add(id(w))
+    if len(picked) < count:
+        rest = [w for w in others if id(w) not in chosen]
+        picked += rng.sample(rest, min(count - len(picked), len(rest)))
+    return picked
 
 
 def shuffle_quiz_options(picked: list, rng: random.Random) -> None:
@@ -2060,7 +2096,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="toeic.monster 단어 카드 쇼츠 영상 생성기 (1080x1920, 9:16)")
     ap.add_argument("--unit", type=int, help="유닛 번호 (1~30). --idioms 를 쓰면 생략합니다")
     ap.add_argument("--idioms", action="store_true",
-                    help="유닛 단어 대신 숙어 126선(data/idioms.js)에서 만듭니다")
+                    help="유닛 단어 대신 숙어 126선+시즌 2(data/idioms.js · extra_content.py)에서 만듭니다")
     ap.add_argument("--frequency", action="store_true",
                     help="유닛 단어 대신 빈도순 기출 어휘 200선(data/extra.js frequency)에서 만듭니다")
     ap.add_argument("--paraphrase", action="store_true",
@@ -2068,7 +2104,9 @@ def main() -> None:
     ap.add_argument("--kind", choices=sorted(KIND_SPECS),
                     help="새 포맷 쇼츠 종류 — confusables(혼동 어휘)·grammar(문법 빈칸)·numbers(숫자 듣기)·"
                          "traps(Part 2 함정)·minimal(발음 비교)·dictation(받아쓰기)·bizmail(비즈니스 이메일)·"
-                         "drill(전치사·연결어)·strategy(전략 가이드)·wordparts(어원)·sprint(30일 스프린트)")
+                         "drill(전치사·연결어)·strategy(전략 가이드)·wordparts(어원)·sprint(30일 스프린트)·"
+                         "conv(상황 회화)·reading(1분 독해)·lc(LC 실전)·collo(콜로케이션)·"
+                         "speak(10초 말하기)·wordfam(단어 가족)")
     ap.add_argument("--words", type=int, default=1, help="영상에 넣을 항목 수 (기본 1, 스프린트는 항상 하루)")
     ap.add_argument("--slide-sec", type=float, default=6.0, help="슬라이드당 길이 초 (기본 6)")
     ap.add_argument("--word-gap", type=float, default=WORD_GAP,
@@ -2178,7 +2216,7 @@ def main() -> None:
                      "--engine piper 로 로컬 TTS 를 쓰거나 --no-tts 로 끄세요.")
 
     voices = resolve_voices(args.voice, args.voice2, args.single_voice)
-    if args.kind in ("numbers", "dictation") and len(voices) == 1:
+    if args.kind in ("numbers", "dictation", "lc") and len(voices) == 1:
         voices = voices * 2  # 듣기 안내의 '두 번'과 실제 음성을 일치시킵니다.
 
     if not args.idioms and not args.frequency and not args.paraphrase and not args.kind and args.unit is None:
@@ -2459,7 +2497,7 @@ def main() -> None:
                         if dur > base_dur:
                             log(f"   · {say[0]}: 음성 {dur - 0.8:.1f}초 → 슬라이드 연장")
                     except Exception as exc:
-                        if kind in ("numbers", "minimal", "dictation"):
+                        if kind in ("numbers", "minimal", "dictation", "lc"):
                             sys.exit(f"듣기 퀴즈의 음성 생성 실패: {exc}")
                         tts_failed = True
                         warn(f"TTS 음성 생성 실패({exc}) — 앰비언트 사운드로 대체합니다.")

@@ -206,7 +206,8 @@ class ConfusablesBlankTest(unittest.TestCase):
         self.assertEqual(publish._blank_word("Nothing here.", "compliment"), "")
 
     def test_every_confusable_pair_yields_two_rows(self):
-        pairs = {str(d.get("pair", "")) for d in (publish.load_app_data_list("CONFUSABLES") or [])}
+        data = (publish.load_app_data_list("CONFUSABLES") or []) + list(publish.EXTRA_CONTENT.EXTRA_CONFUSABLES)
+        pairs = {str(d.get("pair", "")) for d in data}
         rows = publish.load_kind_rows("confusables")
         self.assertEqual(len(rows), len(pairs) * 2, "쌍마다 양쪽 문항이 모두 만들어져야 합니다")
 
@@ -554,6 +555,69 @@ class QuizQualityGateTest(unittest.TestCase):
                 self.assertTrue(any(expected in p for p in
                                     publish.sidecar_item_problems([item])), expected)
 
+    def test_grammar_intentional_wrong_forms_are_not_blockers(self):
+        """문법 오답 보기의 틀린 형태(furnitures 등)는 정상적인 문제 설계입니다."""
+        item = self.item(["furnitures", "furniture", "a furniture", "furnituring"], "furniture")
+        self.assertTrue(any("실제로 쓰지 않는 형태" in p
+                            for p in publish.sidecar_item_problems([item])))
+        self.assertEqual(publish.sidecar_item_problems([item], plausible_options=False), [])
+
+    def test_generation_keeps_grammar_distractors(self):
+        import make_shorts as shorts
+        q = {"term": "The company purchased new ____.", "question": "빈칸?",
+             "sentence": "The company purchased new ____.", "note": "",
+             "opts": ["furnitures", "furniture", "a furniture", "furnituring"],
+             "a": "furniture", "why": "셀 수 없는 명사입니다.", "tag": "명사", "key": "g1"}
+        row = [q["term"], "", "", "furniture", q["sentence"], q["why"], "", 1, q]
+        self.assertTrue(shorts.quiz_item_ok(row, "grammar"))
+        self.assertFalse(shorts.quiz_item_ok(row))
+
+    def test_numeric_options_are_valid_for_listening_and_reading(self):
+        """가격·시각·날짜 보기는 정상입니다 — 숫자 포함만으로 결격 처리하지 않습니다."""
+        for options, answer in ((["$28", "$30", "$32", "$35"], "$28"),
+                                (["2시", "3시", "4시", "5시"], "2시"),
+                                (["15%", "20%", "25%", "30%"], "15%")):
+            with self.subTest(answer=answer):
+                self.assertEqual(publish.sidecar_item_problems([self.item(options, answer)]), [])
+
+    def test_cards_without_options_need_answer_body_and_explanation(self):
+        """받아쓰기·비즈니스 이메일은 보기 없이 문제→정답 카드로 검사합니다."""
+        item = self.item([], "The shipment arrives on Friday.")
+        self.assertEqual(publish.sidecar_item_problems([item], require_options=False), [])
+        self.assertTrue(any("보기 4개 아님" in p
+                            for p in publish.sidecar_item_problems([item])))
+
+    def test_reading_excerpt_shows_the_passage_with_the_evidence(self):
+        """복수 지문에서 정답 근거가 있는 지문을 골라 보여 줘야 합니다."""
+        passages = [
+            {"label": "지문 1 · 이메일", "text": "Thank you for your order. " + "It is in stock. " * 20},
+            {"label": "지문 2 · 배송 표", "text": "Standard: $5 | Express: $15 | Overnight: $28."},
+        ]
+        excerpt = publish._reading_excerpt(passages, "Overnight: $28", "$28", "밤샘 배송비는?")
+        self.assertIn("지문 2", excerpt)
+        self.assertIn("$28", excerpt)
+
+    def test_reading_excerpt_uses_korean_label_when_explanation_is_korean(self):
+        passages = [
+            {"label": "지문 1 · 채용 공고", "text": "Requirements: three years of experience."},
+            {"label": "지문 2 · 지원자 이메일", "text": "My forklift license expired last month."},
+        ]
+        excerpt = publish._reading_excerpt(
+            passages, "면허가 만료되어 갱신 중입니다.", "유효한 면허", "지원자가 부족한 요건은?")
+        self.assertIn("지원자 이메일", excerpt)
+        self.assertIn("expired", excerpt)
+
+    def test_generation_avoids_repeating_a_topic_in_one_video(self):
+        """회화·독해·LC는 같은 과·지문이 한 영상에 두 번 들어가지 않아야 합니다."""
+        import make_shorts as shorts
+        def row(key, topic):
+            q = {"term": topic, "question": "빈칸?", "sentence": "He ____ home.", "note": "",
+                 "opts": ["a", "b", "c", "d"], "a": "a", "why": "해설", "tag": topic, "key": key}
+            return [topic, "", "", "a", "He ____ home.", "해설", "", 1, q]
+        pool = [row(f"{topic}:{i}", topic) for topic in ("1과", "2과", "3과") for i in range(4)]
+        picked = shorts.select_content(pool, "conv", 3, random.Random(7))
+        self.assertEqual(len({w[0] for w in picked}), 3)
+
     def test_generation_keeps_only_clean_items(self):
         import make_shorts as shorts
         def row(key, opts, answer, why="해설"):
@@ -567,6 +631,41 @@ class QuizQualityGateTest(unittest.TestCase):
         picked = shorts.select_content(pool, "grammar", 4, random.Random(1))
         self.assertEqual(len(picked), 4)
         self.assertTrue(all(shorts.quiz_item_ok(w) for w in picked))
+
+
+class ContentRegistryPreventionTest(unittest.TestCase):
+    """새 포맷·독해 지문이 늘어나도 로더·키·근거 표시가 깨지지 않게 합니다."""
+
+    def test_all_kinds_load_with_unique_rows(self):
+        for kind in publish.KIND_SPECS:
+            with self.subTest(kind=kind):
+                rows = publish.load_kind_rows(kind)
+                self.assertTrue(rows, f"{kind} 데이터가 비어 있습니다")
+                keys = [publish.kind_row_key(row) for row in rows]
+                self.assertEqual(len(keys), len(set(keys)), f"{kind} 중복 키")
+                for row in rows[:3]:
+                    item = publish.kind_row_item(kind, row)
+                    self.assertTrue(publish.kind_title(kind, [item]).strip())
+
+    def test_reading_every_excerpt_shows_the_evidence(self):
+        for row in publish.load_kind_rows("reading"):
+            if not str(row.get("key", "")).startswith("reading:"):
+                continue
+            with self.subTest(question=row.get("question")):
+                tokens = (set(publish._reading_tokens(row.get("why", "")))
+                          | set(publish._reading_tokens(row.get("a", ""))))
+                if not tokens:
+                    continue
+                excerpt = str(row.get("sentence", "")).lower()
+                self.assertTrue(any(t.lower().strip(".,") in excerpt for t in tokens),
+                                "화면 지문에 정답 근거가 없습니다")
+
+    def test_number_and_dictation_titles_vary_by_item(self):
+        for kind in ("numbers", "dictation"):
+            rows = publish.load_kind_rows(kind)[:20]
+            titles = {publish.kind_title(kind, [publish.kind_row_item(kind, row)])
+                      for row in rows}
+            self.assertGreater(len(titles), 1, f"{kind} 제목이 모두 같습니다")
 
 
 class MultiVideoPlanTest(unittest.TestCase):

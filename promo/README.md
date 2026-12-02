@@ -117,7 +117,7 @@ promo_center.bat
 🎬 **쇼츠 만들기**
 
 1. **쇼츠 생성** — UNIT·항목 수·테마·패턴·스타일·TTS·배경음악을 **번호로 선택**
-2. **숙어 쇼츠 생성** — 숙어 126선(`data/idioms.js`)으로 생성 (항목 수·테마·패턴·스타일·TTS 동일)
+2. **숙어 쇼츠 생성** — 숙어 126선(`data/idioms.js`) + 시즌 2 표현으로 생성 (항목 수·테마·패턴·스타일·TTS 동일)
 3. **빈도 어휘 쇼츠 생성** — 빈도순 기출 어휘 200선(`data/extra.js` frequency)으로 생성
 4. **동의어 치환 퀴즈 생성** — 동의어 치환 200문제(`data/extra.js` paraphrase)로 문제→정답 퀴즈 생성
 
@@ -128,9 +128,9 @@ promo_center.bat
 7. **빈도 어휘 쇼츠 생성 후 게시** — 빈도 어휘 생성을 포함해 5번과 같은 흐름으로 게시까지 진행
 8. **동의어 치환 퀴즈 생성 후 게시** — 퀴즈 생성을 포함해 5번과 같은 흐름으로 게시까지 진행
 
-🆕 **새 포맷 만들기** (혼동 어휘·문법·듣기 등 11종)
+🆕 **새 포맷 만들기** (혼동 어휘·문법·회화·독해·LC 등 17종)
 
-9. **새 포맷 쇼츠 생성** — 아래 표의 11종 중에서 종류를 선택해 생성 (종류별 **남은 수량·사용 막대**를 함께 표시합니다. Enter 추천은 **회전**으로 바뀝니다 — 최근에 만든 종류는 뒤로 미루고, 아직 안 만든 종류에서 남은 콘텐츠가 많은 쪽을 추천합니다. 예전에는 데이터가 가장 많은 문법 빈칸이 매번 추천돼 문법만 만들어졌습니다)
+9. **새 포맷 쇼츠 생성** — 아래 표의 17종 중에서 종류를 선택해 생성 (종류별 **남은 수량·사용 막대**를 함께 표시합니다. Enter 추천은 **회전**으로 바뀝니다 — 최근에 만든 종류는 뒤로 미루고, 아직 안 만든 종류에서 남은 콘텐츠가 많은 쪽을 추천합니다. 예전에는 데이터가 가장 많은 문법 빈칸이 매번 추천돼 문법만 만들어졌습니다)
 10. **새 포맷 쇼츠 생성 후 게시** — 같은 흐름으로 게시까지 진행
 
 종류 선택을 건너뛰고 바로 생성하려면 `--kind` 를 씁니다:
@@ -153,8 +153,16 @@ python make_shorts.py --kind sprint              # 다음 DAY 1편을 순서대�
 | `strategy` | 전략 리스트형 — 공략을 한 장짜리 카드로 | `data/extra.js` guides | 카드 1장 |
 | `wordparts` | 어원 스토리 카드 — bene(좋은) + fit → benefit | `data/app-data.js` MNEMONICS + WORD_PARTS | 문제→정답 2장 |
 | `sprint` | 30일 스프린트 DAY 시리즈 — 연재형으로 재방문 유도 | `data/extra.js` sprint | 카드 1장 |
+| `conv` | 상황 회화 — 상황을 읽고 알맞은 표현 고르기 | `data/conversation-*.js` 연습 288문항 | 문제→정답 2장 |
+| `reading` | 1분 독해 — Part 7 지문·Part 6 장문 공란 | `data/extra.js` part7 + part6 | 문제→정답 2장 |
+| `lc` | LC 실전 — Part 3·4 대화·담화를 듣고 풀기 | `data/extra.js` part34 + LC_TRAINING | 문제→정답 2장(청취) |
+| `collo` | 콜로케이션 — 뜻에 맞는 결합 표현 고르기 | `data/app-data.js` COLLOCATIONS | 문제→정답 2장 |
+| `speak` | 10초 말하기 — Speaking/Writing 프레임·낭독 | `data/extra.js` speak/write + `data/app-data.js` | 카드 1장 |
+| `wordfam` | 단어 가족 — 한 어근으로 품사 4개 익히기 | `data/app-data.js` WORD_FAMILIES | 카드 1장 |
 
 모든 종류는 **사이트가 이미 쓰는 데이터를 그대로** 읽습니다(콘텐츠 복제 없음 — 사이트를 고치면 쇼츠도 따라갑니다).
+소진된 9종은 `promo/extra_content.py` 의 시즌 2 항목(숫자·함정·발음·드릴·혼동·어원·이메일·숙어 등)과
+사이트 예문에서 파생한 받아쓰기 문장으로 자동 보강됩니다.
 중복 방지는 종류별 버킷(`posted.json`)으로 자동 관리되고, 제목·설명·해시태그는 영상 옆 메타에서 자동 생성됩니다.
 
 📤 **게시·이력·성과**
@@ -620,7 +628,7 @@ python make_shorts.py --unit 1 --single-voice            # 한 목소리만
 python make_shorts.py --unit 1 --voice2 "Microsoft David Desktop"  # 두 번째 목소리를 지정
 python make_shorts.py --unit 1 --engine piper --voice en_US-amy-medium --voice2 en_US-ryan-medium  # 로컬 TTS 강제
 
-# 숙어 126선(data/idioms.js) — 유닛 대신 --idioms
+# 숙어 126선 + 시즌 2(data/idioms.js · extra_content.py) — 유닛 대신 --idioms
 python make_shorts.py --idioms --words 5
 python make_shorts.py --idioms --index 0 --bg mint --style modern
 
@@ -632,7 +640,7 @@ python make_shorts.py --frequency --index 0 --bg navy --style modern
 python make_shorts.py --paraphrase --words 3
 python make_shorts.py --paraphrase --index 0 --bg wine --style modern
 
-# 새 포맷 11종 — --kind 로 종류 지정 (종류 표는 「2. 터미널 메뉴」 절)
+# 새 포맷 17종 — --kind 로 종류 지정 (종류 표는 「2. 터미널 메뉴」 절)
 python make_shorts.py --kind confusables --words 4     # 혼동 어휘 빈칸 퀴즈
 python make_shorts.py --kind numbers --words 3          # 숫자 듣기 (청취형 — 음성이 핵심)
 python make_shorts.py --kind strategy --words 5 --bg mint   # 전략 카드 1장짜리
@@ -650,7 +658,7 @@ python make_shorts.py --kind sprint                     # 사용하지 않은 �
 - **Instagram 캡션**은 2,200자 제한에 맞추되 해시태그는 남기고 설명 본문을 줄입니다.
 - **퀴즈 정답 위치 랜덤**: 모든 퀴즈의 보기를 문제별로 섞고(`--seed` 재현 가능), 영상·사이드카·설명에 같은 순서를 사용합니다. 섞더라도 짧은 표본에서는 같은 위치가 우연히 연속될 수 있습니다. 질문 낭독이 끝난 뒤 최소 3초 답할 시간을 확보합니다.
 
-- **숙어 카드**: `--idioms` 를 주면 `data/idioms.js`(126선)에서 고릅니다. 숙어는 IPA·예문 발음이 없어 슬라이드에 **표현·뜻·예문·해석**만 들어가고, 상단 칩은 `TOEIC 빈출 숙어` + **목록 순번**입니다. 파일명은 첫 표현을 따 `idioms_take-advantage-of_shorts.mp4` 처럼 나와 배치끼리 덮어쓰지 않습니다(`--out` 으로 지정 가능).
+- **숙어 카드**: `--idioms` 를 주면 `data/idioms.js`(126선)와 `extra_content.py` 시즌 2에서 고릅니다. 숙어는 IPA·예문 발음이 없어 슬라이드에 **표현·뜻·예문·해석**만 들어가고, 상단 칩은 `TOEIC 빈출 숙어` + **목록 순번**입니다. 파일명은 첫 표현을 따 `idioms_take-advantage-of_shorts.mp4` 처럼 나와 배치끼리 덮어쓰지 않습니다(`--out` 으로 지정 가능).
 - **동의어 치환 퀴즈**: `--paraphrase` 를 주면 `data/extra.js` 의 paraphrase(200문제)에서 고릅니다. 한 문제가 **문제 슬라이드(문장 + 보기 A~D) → 정답 슬라이드(정답·해설·예문 해석)** 두 장이라, 3문제면 6장이며 인트로·아웃로까지 약 40초입니다(`--words` 가 슬라이드 수를 두 배로 늘립니다). 문제 슬라이드는 영어 문장을, 정답 슬라이드는 정답 표현을 읽습니다. 파일명은 `quiz_expedite_shorts.mp4` 처럼 첫 표적 표현을 따릅니다.
 - **로컬 낭독 기본**: 낭독은 **로컬 TTS** 로만 만듭니다 — 인터넷·API 가 필요 없습니다. `--engine auto`(기본)는 내려받은 **Piper**(ONNX) 음성이 있으면 그 목소리로, 없으면 **Windows 내장 SAPI** 로 만듭니다. `--engine piper` / `--engine windows` 로 강제할 수 있고, `--no-tts` 로 끄면 앰비언트 사운드로 대체됩니다. `--voice`/`--voice2` 에는 그 엔진의 음성 이름을 씁니다 — Piper 는 `en_US-amy-medium` 같은 이름, Windows 는 `Microsoft Zira Desktop` 같은 이름(예전 `en-US-JennyNeural` 처럼 언어·성별로 된 이름도 설치된 음성 중에서 고릅니다).
 - **미국식 + 영국식 두 목소리**: 기본 설정은 같은 문장을 **미국식 목소리로 한 번, 영국식 목소리로 한 번** 읽습니다. 두 억양을 함께 쓸 수 있게 목소리를 고르며, 선택한 엔진에 한쪽 억양이 없으면 Windows 내장 → Piper 순서로 찾고 생성 로그에 실제 엔진·음성을 표시합니다. 슬라이드 길이는 음성 길이에 맞춰 자동 연장되므로 길게 느껴지면 `--words` 를 줄이세요. `--single-voice` 는 명시적으로 한 목소리만 쓸 때만 사용합니다. 한국어 설명·해설 낭독은 넣지 않습니다.
@@ -675,7 +683,7 @@ python make_shorts.py --kind sprint                     # 사용하지 않은 �
 
 | 옵션 | 설명 |
 |---|---|
-| `--idioms` | 유닛 단어 대신 숙어 126선으로 만들기 (`--unit` 생략 가능) |
+| `--idioms` | 유닛 단어 대신 숙어 126선+시즌 2로 만들기 (`--unit` 생략 가능) |
 | `--frequency` | 유닛 단어 대신 빈도순 기출 어휘 200선으로 만들기 (`--unit` 생략 가능) |
 | `--paraphrase` | 유닛 단어 대신 동의어 치환 퀴즈 200문제로 만들기 (`--unit` 생략 가능, 문제·정답 2장) |
 | `--bg` | 배경 테마 — **이름 또는 번호** 22종 (blue·purple·green·orange·pink·navy·midnight·sunset·mint·wine·teal·sky·forest·lavender·gold·coral·steel·plum·ocean·coffee·neon·graphite) |

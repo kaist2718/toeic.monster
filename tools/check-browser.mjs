@@ -99,6 +99,11 @@ const SITE_ROOT = (() => {
 })();
 const SERVING = SITE_ROOT === ROOT ? ROOT : `${path.relative(ROOT, SITE_ROOT) || "."}/`;
 
+/* 홈 섹션 수는 index.html 이 기준입니다. 예전에는 55를 고정해 두어 새 섹션을
+   추가하면 브라우저 검사만 실패했습니다. 마크업에서 직접 세어 함께 늘어나게 합니다. */
+const EXPECTED_HOME_SECTIONS = (fs.readFileSync(path.join(SITE_ROOT, "index.html"), "utf8")
+  .match(/class="(?:[^"]*\s)?home-section(?:\s[^"]*)?"/g) || []).length;
+
 const server = http.createServer((req, res) => {
   let p = decodeURIComponent((req.url || "/").split("?")[0]);
   if (p.endsWith("/")) p += "index.html";
@@ -236,7 +241,7 @@ try {
 
   // 첫 화면이 실제로 그려질 때까지 기다립니다(고정 대기 시간에 기대지 않도록).
   for (let i = 0; i < 60; i++) {
-    if ((await evaluate(`document.querySelectorAll("#homeView .home-section").length`)) >= 55) break;
+    if ((await evaluate(`document.querySelectorAll("#homeView .home-section").length`)) >= EXPECTED_HOME_SECTIONS) break;
     await wait(500);
   }
   await wait(1000);
@@ -282,7 +287,8 @@ try {
     };
   })()`);
 
-  check(desktop.homeSections === 55, `홈 섹션 55개가 그려졌습니다 (${desktop.homeSections}개)`);
+  check(desktop.homeSections === EXPECTED_HOME_SECTIONS,
+    `홈 섹션 ${EXPECTED_HOME_SECTIONS}개가 그려졌습니다 (${desktop.homeSections}개)`);
   check(desktop.renderedAtHome === 0, `첫 화면에 숨은 단어 카드를 그리지 않습니다 (${desktop.renderedAtHome}장)`);
   check(await evaluate(`!!document.querySelector('.topbar-resource-link[href="#resource-hub"]')`), "자료 허브 링크가 고정 상단바에 표시됩니다");
   check(await evaluate(`!!document.querySelector('#homeResourceHub[href="#resource-hub"]')`), "자료 허브로 이동하는 메인 CTA가 있습니다");

@@ -88,6 +88,11 @@ if sys.stdin is not None and not sys.stdin.isatty() and hasattr(sys.stdin, "reco
 
 PROMO = Path(__file__).resolve().parent
 ROOT = PROMO.parent
+
+# 홍보 보강 콘텐츠 — 같은 폴더의 extra_content.py(사이트 데이터는 그대로 둡니다).
+if str(PROMO) not in sys.path:
+    sys.path.insert(0, str(PROMO))
+import extra_content as EXTRA_CONTENT  # noqa: E402
 CONFIG_FILE = PROMO / "config.json"
 CONFIG_EXAMPLE = PROMO / "config.example.json"
 SECRETS_DIR = PROMO / ".secrets"
@@ -288,21 +293,29 @@ def load_unit_words(unit_no: int):
 
 
 def load_idioms():
-    """data/idioms.js 의 숙어 배열 로드 — [표현, 뜻, 예문, 해석] 4필드 (없으면 None)."""
+    """data/idioms.js 의 숙어 배열 로드 — [표현, 뜻, 예문, 해석] 4필드 (없으면 None).
+
+    사이트의 126선이 모두 소진돼도 쇼츠를 이어 갈 수 있도록, 홍보 전용 시즌 2 표현을
+    뒤에 붙입니다. 같은 표현이 이미 있으면 중복해서 넣지 않습니다.
+    """
     file = ROOT / "data" / "idioms.js"
-    if not file.exists():
+    rows: list | None = None
+    if file.exists():
+        text = file.read_text(encoding="utf-8")
+        m = IDIOM_FILE_RE.search(text)
+        if m:
+            for loader in (json.loads, ast.literal_eval):
+                try:
+                    rows = loader(m.group(1))
+                    break
+                except Exception:
+                    continue
+    if rows is None:
         return None
-    text = file.read_text(encoding="utf-8")
-    m = IDIOM_FILE_RE.search(text)
-    if not m:
-        return None
-    raw = m.group(1)
-    for loader in (json.loads, ast.literal_eval):
-        try:
-            return loader(raw)
-        except Exception:
-            continue
-    return None
+    seen = {normalize_word(r[0]) for r in rows if isinstance(r, (list, tuple)) and r}
+    extras = [list(r) for r in EXTRA_CONTENT.EXTRA_IDIOMS
+              if r and normalize_word(r[0]) not in seen]
+    return list(rows) + extras
 
 
 def extract_array_block(text: str, key: str) -> str | None:
@@ -419,8 +432,9 @@ def quiz_item_from(row: dict) -> dict:
 
 
 # --------------------------------------------------------------------------- #
-# 새 쇼츠 포맷 11종 — 혼동 어휘·문법 빈칸·숫자 듣기·Part 2 함정·발음 비교·받아쓰기·
-# 비즈니스 이메일·전치사/연결어·전략 가이드·어원·30일 스프린트
+# 새 쇼츠 포맷 17종 — 혼동 어휘·문법 빈칸·숫자 듣기·Part 2 함정·발음 비교·받아쓰기·
+# 비즈니스 이메일·전치사/연결어·전략 가이드·어원·30일 스프린트 + 상황 회화·1분 독해·
+# LC 실전·콜로케이션·10초 말하기·단어 가족
 #
 # 데이터는 사이트가 쓰는 것과 같은 소스(data/app-data.js · data/extra.js ·
 # data/grammar-*.js)를 읽습니다. 콘텐츠가 사이트에 이미 있으므로 복제가 없고,
@@ -566,6 +580,21 @@ def load_grammar_books() -> list[dict]:
     return books
 
 
+def load_conversation_books() -> list[dict]:
+    """data/conversation-*.js 의 회화 교재 3권(window.CONVERSATION_BOOKS.push({...}))."""
+    books: list[dict] = []
+    for fname in ("conversation-basic.js", "conversation-intermediate.js",
+                  "conversation-advanced.js"):
+        path = ROOT / "data" / fname
+        if not path.exists():
+            continue
+        text = path.read_text(encoding="utf-8")
+        for val in _js_values_after(text, re.finditer(r"\.push\(\s*(?=\{)", text)):
+            if isinstance(val, dict):
+                books.append(val)
+    return books
+
+
 BLANK = "＿＿＿＿"   # 사이트 문법 드릴과 같은 빈칸 표기
 
 
@@ -681,7 +710,7 @@ def _row(**kw) -> dict:
 
 def _load_confusables() -> list[dict]:
     """혼동 어휘(CONFUSABLES) — 예문의 표제어를 빈칸으로 만든 4지선다."""
-    data = load_app_data_list("CONFUSABLES") or []
+    data = (load_app_data_list("CONFUSABLES") or []) + list(EXTRA_CONTENT.EXTRA_CONFUSABLES)
     words: list[str] = []
     for d in data:
         if isinstance(d, dict):
@@ -756,9 +785,9 @@ def _load_grammar_blanks() -> list[dict]:
 
 
 def _load_numbers() -> list[dict]:
-    """숫자 듣기 — 들리는 숫자·표현을 고르는 청취 퀴즈."""
+    """숫자 듣기 — 들리는 숫자·표현을 고르는 청취 퀴즈(시즌 2 포함)."""
     rows: list[dict] = []
-    for d in load_extra_list("numbers") or []:
+    for d in (load_extra_list("numbers") or []) + list(EXTRA_CONTENT.EXTRA_NUMBERS):
         if not isinstance(d, dict):
             continue
         audio, a = str(d.get("audio", "")), str(d.get("a", ""))
@@ -774,9 +803,9 @@ def _load_numbers() -> list[dict]:
 
 
 def _load_traps() -> list[dict]:
-    """Part 2 함정 응답 — 간접 응답·의문사·부정 의문문 등 함정 유형."""
+    """Part 2 함정 응답 — 간접 응답·의문사·부정 의문문 등 함정 유형(시즌 2 포함)."""
     rows: list[dict] = []
-    for d in load_extra_list("traps") or []:
+    for d in (load_extra_list("traps") or []) + list(EXTRA_CONTENT.EXTRA_TRAPS):
         if not isinstance(d, dict):
             continue
         audio, a = str(d.get("audio", "")), str(d.get("a", ""))
@@ -794,7 +823,7 @@ def _load_traps() -> list[dict]:
 
 def _load_minimal() -> list[dict]:
     """최소대립쌍 발음 비교 — 두 단어의 소리 차이와 뜻."""
-    data = load_app_data_list("MINIMAL_PAIRS") or []
+    data = (load_app_data_list("MINIMAL_PAIRS") or []) + list(EXTRA_CONTENT.EXTRA_MINIMAL_PAIRS)
     pool = [str(d.get(k, "")) for d in data if isinstance(d, dict) for k in ("aKo", "bKo")]
     rows: list[dict] = []
     for i, d in enumerate(data):
@@ -817,12 +846,28 @@ def _load_minimal() -> list[dict]:
 
 
 def _load_dictation() -> list[dict]:
-    """받아쓰기 챌린지 — 듣고 문장을 그대로 쓰기."""
+    """받아쓰기 챌린지 — 듣고 문장을 그대로 쓰기.
+
+    기존 24문장이 소진되면, 사이트 단어 카드의 예문(UNIT 1~30)에서 받아쓰기에 알맞은
+    길이(5~14단어)의 문장을 모아 뒤에 붙입니다. 이미 있는 문장은 건너뜁니다.
+    """
     rows: list[dict] = []
-    for s in load_extra_list("dictation") or []:
-        text = str(s).strip()
-        if not text:
-            continue
+    texts = [str(s).strip() for s in (load_extra_list("dictation") or []) if str(s).strip()]
+    seen = {t.lower() for t in texts}
+    derived: list[str] = []
+    for unit in range(1, 31):
+        for w in load_unit_words(unit) or []:
+            ex = str(w[4]).strip() if len(w) > 5 else ""
+            if not ex or ex.lower() in seen:
+                continue
+            if 5 <= len(ex.split()) <= 14 and ex.endswith((".", "?", "!")):
+                seen.add(ex.lower())
+                derived.append(ex)
+            if len(derived) >= 180:
+                break
+        if len(derived) >= 180:
+            break
+    for text in texts + derived:
         n = len(text.split())
         rows.append(_row(
             key=text, question="듣고 문장을 그대로 써 보세요",
@@ -844,13 +889,16 @@ def _load_bizmail() -> list[dict]:
         lines = [str(x) for x in d.get("lines") or [] if str(x).strip()]
         if not lines:
             continue
-        rows.append(_row(
-            key=f"{cat} — {ko}", question=f"‘{ko}’ 상황 — 정중한 영어 한 줄은?",
-            note="✍️ 이메일 첫 문장부터 시작합니다",
-            opts=[], a=lines[0], why=f"[{cat}] {ko} 상황에서 쓰는 표현입니다.",
-            sentence_a=lines[0], target_a="", tr=lines[1] if len(lines) > 1 else "",
-            tag=cat, title_head=ko, pair="",
-            speak=("", lines[0]), speak_a=("", lines[0])))
+        # 한 템플릿의 모든 문장을 각각 한 편으로 만듭니다 — 11개 템플릿이 30편이 됩니다.
+        for li, line in enumerate(lines):
+            rows.append(_row(
+                key=f"{cat} — {ko} #{li + 1}" if li else f"{cat} — {ko}",
+                question=f"‘{ko}’ 상황 — 정중한 영어 한 줄은?",
+                note="✍️ 이메일 첫 문장부터 시작합니다" if li == 0 else "✍️ 이어지는 문장도 함께 익혀 보세요",
+                opts=[], a=line, why=f"[{cat}] {ko} 상황에서 쓰는 표현입니다.",
+                sentence_a=line, target_a="", tr="",
+                tag=cat, title_head=ko, pair="",
+                speak=("", line), speak_a=("", line)))
     return rows
 
 
@@ -872,6 +920,18 @@ def _load_drill() -> list[dict]:
                 opts=opts, a=a, why=str(d.get("why", "")),
                 tag=str(d.get("tag", "")) or fallback_tag, title_head=a,
                 pair=a, speak=("", _blank_speak(prompt)), speak_a=("", _blank_reveal(prompt, a))))
+    for i, d in enumerate(EXTRA_CONTENT.EXTRA_DRILL):
+        prompt, a = str(d.get("prompt", "")), str(d.get("a", ""))
+        opts = [str(o) for o in d.get("opts") or []]
+        if not prompt or not a or len(opts) < 2:
+            continue
+        rows.append(_row(
+            key=f"drill:extra:{i}", question=f"[{str(d.get('tag', '')) or '드릴'}] 빈칸에 들어갈 말은?",
+            sentence=prompt, target=_blank_mark(prompt),
+            sentence_a=_blank_reveal(prompt, a), target_a=a,
+            opts=opts, a=a, why=str(d.get("why", "")),
+            tag=str(d.get("tag", "")) or "드릴", title_head=a,
+            pair=a, speak=("", _blank_speak(prompt)), speak_a=("", _blank_reveal(prompt, a))))
     return rows
 
 
@@ -916,6 +976,7 @@ def _load_wordparts() -> list[dict]:
             pair=f"{word} ← {root}", tag="어원", title_head=word,
             speak=(word, ex), speak_a=(word, "")))
     wp = [d for d in (load_app_data_list("WORD_PARTS") or []) if isinstance(d, dict)]
+    wp += [d for d in EXTRA_CONTENT.EXTRA_WORD_PARTS if isinstance(d, dict)]
     parts = [str(d.get("part", "")) for d in wp]
     for i, d in enumerate(wp):
         part, mean = str(d.get("part", "")), str(d.get("mean", ""))
@@ -931,6 +992,25 @@ def _load_wordparts() -> list[dict]:
             opts=_shuffled_opts(part, dist, f"wordpart-{i}"), a=part,
             why=f"{part} = {mean} · {words}", pair=f"{part} = {mean}",
             tag="어원", title_head=part, speak=("", ex), speak_a=("", "")))
+    # 어원 스토리(stories) — 단어가 만들어진 과정을 한 편씩. 이미 다룬 단어는 건너뜁니다.
+    known = {str(d.get("word", "")).lower() for d in mn}
+    story_roots = [str(d.get("root", "")) for d in (load_extra_list("stories") or [])
+                   if isinstance(d, dict) and str(d.get("root", ""))]
+    for i, d in enumerate(load_extra_list("stories") or []):
+        if not isinstance(d, dict):
+            continue
+        word, root = str(d.get("word", "")), str(d.get("root", ""))
+        if not word or not root or word.lower() in known:
+            continue
+        known.add(word.lower())
+        dist = _pick_distractors([r for r in story_roots if r != root], "", 3, i)
+        rows.append(_row(
+            key=f"story:{word}", question=f"‘{word}’는 어떻게 만들어졌을까?",
+            sentence=str(d.get("ex", "")), target=word,
+            opts=_shuffled_opts(root, dist, f"story-{i}"), a=root,
+            why=str(d.get("tip", "")), pair=f"{word} ← {root}",
+            tag="어원 스토리", title_head=word,
+            speak=(word, str(d.get("ex", ""))), speak_a=(word, "")))
     return rows
 
 
@@ -962,6 +1042,293 @@ def _load_sprint() -> list[dict]:
     return rows
 
 
+def _load_conversation() -> list[dict]:
+    """상황 회화 — 회화 교재 36과의 연습 문제를 문제→정답 카드로.
+
+    사이트의 회화 교재(초급·중급·고급 36과 · 연습 288문항)를 그대로 읽습니다.
+    질문은 한국어, 보기·정답은 영어 문장이라 그대로 4지선다가 됩니다.
+    """
+    rows: list[dict] = []
+    for book in load_conversation_books():
+        level = str(book.get("level", ""))
+        for ch in book.get("chapters") or []:
+            if not isinstance(ch, dict):
+                continue
+            no, title = ch.get("no", ""), str(ch.get("title", ""))
+            tag = f"{level} {no}과 {title}".strip()
+            for pi, p in enumerate(ch.get("practice") or []):
+                if not isinstance(p, dict):
+                    continue
+                q, a, why = str(p.get("q", "")), str(p.get("a", "")), str(p.get("why", ""))
+                opts = [str(o) for o in p.get("opts") or []]
+                if not q or not a or len(opts) < 2:
+                    continue
+                rows.append(_row(
+                    key=f"conv:{book.get('id', '')}:{no}:{pi}",
+                    question=q, note="상황에 맞는 표현을 골라 보세요",
+                    opts=opts, a=a, why=why, tag=tag,
+                    sentence_a=a, target_a="",
+                    term=f"{level} {no}과", meaning=a, title_head=tag,
+                    pair="", speak=("", ""), speak_a=("", a)))
+    return rows
+
+
+_READING_STOP = {
+    "the", "and", "for", "with", "that", "this", "from", "your", "will", "would",
+    "have", "has", "are", "was", "were", "once", "when", "about", "into", "than",
+    "then", "them", "they", "their", "there", "here", "such", "only", "also", "more",
+    "most", "not", "but", "all", "any", "can", "may", "must", "should", "which",
+    "what", "who", "why", "how", "its", "our", "you", "use", "used", "using",
+}
+
+
+def _reading_tokens(text: str) -> list[str]:
+    """해설에서 근거 단어·숫자만 뽑습니다(한국어 조사·일반 동사 제외)."""
+    found = re.findall(r"\$?\d[\d,.]*|[A-Za-z][A-Za-z'-]{2,}", str(text or ""))
+    return [t for t in found if t.lower().strip(".,") not in _READING_STOP]
+
+
+def _reading_excerpt(passages: list[dict], why: str, answer: str = "",
+                     question: str = "", limit: int = 220) -> str:
+    """문제의 해설 근거가 실제로 보이는 지문만 골라 보여 줍니다.
+
+    복수 지문을 200자로 자르면 뒤쪽 지문(배송 표·일정표 등)의 근거가 화면에서
+    사라져 문제를 풀 수 없게 됩니다. 해설의 영어 단어·숫자와 가장 많이 겹치는
+    지문을 고르고, 길면 근거 주변만 잘라 냅니다.
+    """
+    rows = [(str(p.get("label", "")), re.sub(r"\s+", " ", str(p.get("text", ""))).strip())
+            for p in passages if isinstance(p, dict) and str(p.get("text", "")).strip()]
+    if not rows:
+        return ""
+    full = " ".join(text for _label, text in rows)
+    tokens = set(_reading_tokens(why)) | set(_reading_tokens(answer))
+    # 해설이 한국어뿐인 문제(예: "면허가 만료되어…")는 발문의 한국어와 지문 라벨을
+    # 맞춰 근거 지문을 고릅니다 — "지원자가" ↔ "지원자 이메일"처럼 활용형도 허용합니다.
+    ko_stop = {"무엇", "어떤", "언제", "누구", "어디", "다음", "대한", "관한", "것은",
+               "하는", "있는", "옳은", "알맞은", "가장", "몇", "사람은"}
+    ko = [t for t in re.findall(r"[가-힣]{2,}", question) if t not in ko_stop]
+
+    def score(label: str, text: str) -> int:
+        english = sum(1 for t in tokens if t.lower().strip(".,") in text.lower())
+        label_words = re.findall(r"[가-힣]{2,}", label)
+        korean = sum(1 for t in ko if any(w in t or t in w for w in label_words))
+        return english * 10 + korean
+
+    scores = [(score(label, text), label, text) for label, text in rows]
+    best, label, text = max(scores, key=lambda x: x[0])
+    if not best:
+        label, text = "", full
+    prefix = f"{label}: " if label and len(rows) > 1 else ""
+    room = max(60, limit - len(prefix))
+    if len(text) <= room:
+        return prefix + text
+    lowered = text.lower()
+    positions = [lowered.find(t.lower().strip(".,")) for t in tokens]
+    positions = [p for p in positions if p >= 0]
+    pos = min(positions) if positions else 0
+    start = max(0, pos - 60)
+    start = text.rfind(" ", 0, start) + 1 if start else 0
+    end = min(len(text), start + room)
+    end = text.rfind(" ", 0, end) if end < len(text) and " " in text[start:end] else end
+    snippet = text[start:end].strip()
+    return prefix + ("…" if start else "") + snippet + ("…" if end < len(text) else "")
+
+
+def _load_reading() -> list[dict]:
+    """1분 독해 — Part 7 지문과 Part 6 장문 공란을 지문→문제→정답으로."""
+    rows: list[dict] = []
+    for i, d in enumerate(load_extra_list("part7") or []):
+        if not isinstance(d, dict):
+            continue
+        passages = [p for p in d.get("passages") or []
+                    if isinstance(p, dict) and str(p.get("text", "")).strip()]
+        if not passages:
+            continue
+        title = str(d.get("title", "")) or "Part 7 지문"
+        for qi, q in enumerate(d.get("qs") or []):
+            if not isinstance(q, dict):
+                continue
+            opts = [str(o) for o in q.get("opts") or []]
+            a = str(q.get("a", ""))
+            if not q.get("q") or not a or len(opts) < 2:
+                continue
+            excerpt = _reading_excerpt(passages, str(q.get("why", "")), a, str(q.get("q", "")))
+            # 화면에는 어느 지문인지 라벨을 붙이지만, 영어 음성은 라벨을 빼고 읽습니다.
+            spoken = re.sub(r"^지문[^:]*:\s*", "", excerpt)
+            # 한국어 정답을 영어 음성으로 읽지 않습니다 — 영어 해설이 있으면 그 문장을 읽습니다.
+            why = str(q.get("why", ""))
+            answer_audio = a if re.search(r"[A-Za-z0-9]", a) else (why if re.search(r"[A-Za-z]", why) else "")
+            rows.append(_row(
+                key=f"reading:{i}:{qi}", question=str(q.get("q")), sentence=excerpt,
+                opts=opts, a=a, why=str(q.get("why", "")), tag=str(d.get("type", "Part 7")),
+                term=title, meaning=a, title_head=title, pair="",
+                # 지문·정답을 영어 음성으로 읽어 줍니다 — 무음 영상은 메뉴 32 QC에서 제외됩니다.
+                speak=(spoken, ""), speak_a=(answer_audio, "")))
+    for i, d in enumerate(load_extra_list("part6") or []):
+        if not isinstance(d, dict):
+            continue
+        text = str(d.get("text", ""))
+        title = str(d.get("title", "")) or "Part 6 장문"
+        sentences = [s.strip() for s in re.split(r"(?<=[.?!])\s+", text) if s.strip()]
+        for b in d.get("blanks") or []:
+            if not isinstance(b, dict):
+                continue
+            n, a = b.get("n", ""), str(b.get("a", ""))
+            opts = [str(o) for o in b.get("opts") or []]
+            mark = f"__({n})__"
+            sentence = next((s for s in sentences if mark in s), text)
+            if not a or len(opts) < 2 or mark not in sentence:
+                continue
+            rows.append(_row(
+                key=f"part6:{i}:{n}", question=f"빈칸 ({n})에 들어갈 말은?",
+                sentence=sentence.replace(mark, BLANK), target=BLANK,
+                sentence_a=sentence.replace(mark, a), target_a=a,
+                opts=opts, a=a, why=str(b.get("why", "")), tag="Part 6",
+                term=title, meaning=a, title_head=title, pair=a,
+                speak=("", _blank_speak(sentence)),
+                speak_a=("", _blank_reveal(sentence, a))))
+    return rows
+
+
+def _load_lc() -> list[dict]:
+    """LC 실전 — Part 3·4 대화·담화를 듣고 푸는 문제(스크립트는 음성으로만)."""
+    rows: list[dict] = []
+    for i, d in enumerate(load_extra_list("part34") or []):
+        if not isinstance(d, dict):
+            continue
+        script = " ".join(str(x) for x in d.get("lines") or [] if str(x).strip())
+        title = str(d.get("title", "")) or "LC 실전"
+        for qi, q in enumerate(d.get("qs") or []):
+            if not isinstance(q, dict):
+                continue
+            opts = [str(o) for o in q.get("opts") or []]
+            a = str(q.get("a", ""))
+            if not script or not q.get("q") or not a or len(opts) < 2:
+                continue
+            rows.append(_row(
+                key=f"lc:{i}:{qi}", question=str(q.get("q")),
+                note="🎧 대화·안내를 듣고 문제를 푸세요",
+                opts=opts, a=a, why=str(q.get("why", "")), tag=str(d.get("kind", "LC")),
+                term=title, meaning=a, title_head=title, pair="",
+                speak=("", script), speak_a=("", "")))
+    for i, d in enumerate(load_app_data_list("LC_TRAINING") or []):
+        if not isinstance(d, dict):
+            continue
+        audio, a = str(d.get("audio", "")), str(d.get("a", ""))
+        opts = [str(o) for o in d.get("opts") or []]
+        if not audio or not a or len(opts) < 2:
+            continue
+        tag = str(d.get("tag", "")) or "LC 훈련"
+        rows.append(_row(
+            key=f"lc-training:{i}", question="이 질문에 알맞은 응답은?",
+            note="🎧 질문을 듣고 알맞은 응답을 고르세요",
+            opts=opts, a=a, why=str(d.get("why", "")), tr=str(d.get("ko", "")),
+            tag=tag, term=tag, meaning=a, title_head=tag, pair="",
+            speak=("", audio), speak_a=("", "")))
+    return rows
+
+
+def _load_collocations() -> list[dict]:
+    """콜로케이션 — 뜻에 맞는 결합 표현을 고르는 퀴즈."""
+    data = [d for d in (load_app_data_list("COLLOCATIONS") or []) if isinstance(d, dict)]
+    data += [d for d in EXTRA_CONTENT.EXTRA_COLLOCATIONS if isinstance(d, dict)]
+    pool = [str(d.get("phrase", "")) for d in data if str(d.get("phrase", ""))]
+    rows: list[dict] = []
+    for i, d in enumerate(data):
+        phrase, ko = str(d.get("phrase", "")), str(d.get("ko", ""))
+        ex, exko = str(d.get("ex", "")), str(d.get("exKo", ""))
+        if not phrase or not ko or not ex:
+            continue
+        dist = _pick_distractors([p for p in pool if p != phrase], phrase, 3, i)
+        opts = _shuffled_opts(phrase, dist, f"collo-{i}")
+        blanked = _blank_word(ex, phrase.split()[0]) if phrase.split() else ""
+        rows.append(_row(
+            key=f"collo:{i}", question=f"‘{ko}’에 알맞은 콜로케이션은?",
+            sentence=blanked or ex, target=BLANK if blanked else "",
+            sentence_a=ex, target_a=phrase,
+            opts=opts, a=phrase, why=f"{phrase} = {ko}", tr=exko, tag="콜로케이션",
+            term=ko, meaning=phrase, title_head=f"{ko} 콜로케이션", pair=phrase,
+            speak=("", ex), speak_a=("", ex)))
+    return rows
+
+
+def _load_speaking() -> list[dict]:
+    """10초 말하기 — Speaking/Writing 프레임과 낭독·작문 드릴을 한 장 카드로."""
+    rows: list[dict] = []
+    for i, d in enumerate(load_extra_list("speakTemplates") or []):
+        if not isinstance(d, dict):
+            continue
+        lines = [str(x) for x in d.get("lines") or [] if str(x).strip()]
+        if not lines:
+            continue
+        # 긴 낭독문은 문장 단위로 나눠 카드에서 잘리지 않게 합니다.
+        sentences = [s.strip() for s in re.split(r"(?<=[.?!])\s+", " ".join(lines)) if s.strip()]
+        rows.append(_row(
+            key=f"speak:tpl:{i}", term=str(d.get("ko", "")), sub=str(d.get("type", "")),
+            meaning=str(d.get("type", "")), bullets=sentences[:4], tag="말하기",
+            speak=(lines[0], lines[1] if len(lines) > 1 else "")))
+    for i, d in enumerate(load_extra_list("writeTemplates") or []):
+        if not isinstance(d, dict):
+            continue
+        steps = [str(x) for x in d.get("structure") or [] if str(x).strip()]
+        sample = str(d.get("sample", ""))
+        if not steps and not sample:
+            continue
+        bullets = steps[:3] + ([f"예시: {sample}"] if sample else [])
+        rows.append(_row(
+            key=f"speak:write:{i}", term=str(d.get("ko", "")), sub=str(d.get("type", "")),
+            meaning=str(d.get("type", "")), bullets=bullets, tag="쓰기",
+            speak=(sample, "")))
+    for i, d in enumerate(load_extra_list("speakDrills") or []):
+        if not isinstance(d, dict):
+            continue
+        text = str(d.get("text", ""))
+        if not text:
+            continue
+        sentences = [s.strip() for s in re.split(r"(?<=[.?!])\s+", text) if s.strip()]
+        rows.append(_row(
+            key=f"speak:drill:{i}", term=str(d.get("ko", "")), sub=str(d.get("type", "")),
+            meaning=str(d.get("type", "")), bullets=sentences[:3] + [str(d.get("tip", ""))], tag="낭독",
+            speak=(text, "")))
+    for i, d in enumerate(EXTRA_CONTENT.EXTRA_SPEAK_DRILLS):
+        text = str(d.get("text", ""))
+        sentences = [s.strip() for s in re.split(r"(?<=[.?!])\s+", text) if s.strip()]
+        rows.append(_row(
+            key=f"speak:extra:{i}", term=str(d.get("ko", "")), sub=str(d.get("type", "")),
+            meaning=str(d.get("type", "")), bullets=sentences[:3] + [str(d.get("tip", ""))],
+            tag="낭독", speak=(text, "")))
+    for i, d in enumerate(load_extra_list("writeDrills") or []):
+        if not isinstance(d, dict):
+            continue
+        sample = str(d.get("sample", ""))
+        given = ", ".join(str(x) for x in d.get("given") or [])
+        if not sample:
+            continue
+        rows.append(_row(
+            key=f"speak:wd:{i}", term=str(d.get("ko", "")), sub=str(d.get("type", "")),
+            meaning=str(d.get("type", "")),
+            bullets=[f"주어진 단어: {given}", f"예시: {sample}"], tag="쓰기",
+            speak=(sample, "")))
+    return rows
+
+
+def _load_word_families() -> list[dict]:
+    """단어 가족 — 어근 하나로 명사·동사·형용사·부사를 함께 익히는 카드."""
+    data = [d for d in (load_app_data_list("WORD_FAMILIES") or []) if isinstance(d, dict)]
+    data += [d for d in EXTRA_CONTENT.EXTRA_WORD_FAMILIES if isinstance(d, dict)]
+    rows: list[dict] = []
+    for i, d in enumerate(data):
+        root = str(d.get("root", ""))
+        forms = [str(x) for x in d.get("forms") or [] if str(x).strip()]
+        if not root or not forms:
+            continue
+        rows.append(_row(
+            key=f"wordfam:{i}", term=root, sub="단어 가족", meaning=", ".join(forms),
+            bullets=forms + ([str(d.get("ex", ""))] if d.get("ex") else []), tag="단어 가족",
+            speak=(str(d.get("ex", "")), "")))
+    return rows
+
+
 KIND_LOADERS = {
     "confusables": _load_confusables,
     "grammar": _load_grammar_blanks,
@@ -974,6 +1341,12 @@ KIND_LOADERS = {
     "strategy": _load_strategy,
     "wordparts": _load_wordparts,
     "sprint": _load_sprint,
+    "conv": _load_conversation,
+    "reading": _load_reading,
+    "lc": _load_lc,
+    "collo": _load_collocations,
+    "speak": _load_speaking,
+    "wordfam": _load_word_families,
 }
 
 
@@ -983,10 +1356,20 @@ def load_kind_rows(kind: str) -> list[dict]:
     if fn is None:
         return []
     try:
-        return fn()
+        rows = fn()
     except Exception as exc:   # 데이터가 깨져도 게시 도구 전체가 죽지 않게 합니다
         warn(f"{kind} 데이터를 읽지 못했습니다({exc}).")
         return []
+    # 같은 항목이 사이트 데이터와 시즌 2 보강에 함께 있어도 한 번만 씁니다.
+    seen: set[str] = set()
+    out: list[dict] = []
+    for row in rows:
+        key = normalize_word(kind_row_key(row))
+        if key and key in seen:
+            continue
+        seen.add(key)
+        out.append(row)
+    return out
 
 
 # 새 포맷 레지스트리 — 슬라이드 칩·제목·설명·해시태그·중복 기록 키가 여기서 한 번에 나옵니다.
@@ -995,38 +1378,38 @@ KIND_SPECS: dict[str, dict] = {
     "confusables": {
         "label": "혼동 어휘", "chip": "TOEIC 혼동 어휘 퀴즈", "layout": "quiz2",
         "category": "TOEIC 혼동 어휘", "desc_label": "TOEIC 혼동 어휘 퀴즈", "unit_word": "문제",
-        "tags": ("혼동어휘", "헷갈리는영어"), "match": "혼동 어휘", "link": "/",
-        "footer": "헷갈리는 단어 쌍 20쌍을 한눈에 — 홈에서 무료로 → {link}",
+        "tags": ("혼동어휘", "헷갈리는영어"), "match": "혼동 어휘", "link": "/units/confusion.html",
+        "footer": "헷갈리는 단어 쌍을 예문과 함께 — 사이트에서 무료로 → {link}",
     },
     "grammar": {
         "label": "문법 빈칸", "chip": "TOEIC 문법 빈칸 퀴즈", "layout": "quiz2",
         "category": "TOEIC 문법 빈칸", "desc_label": "TOEIC 문법 빈칸 퀴즈", "unit_word": "문제",
-        "tags": ("TOEIC문법", "문법퀴즈"), "match": "문법 빈칸", "link": "/",
-        "footer": "문법 교재·연습 문제 230여 개 — 홈에서 무료로 → {link}",
+        "tags": ("TOEIC문법", "문법퀴즈"), "match": "문법 빈칸", "link": "/grammar/",
+        "footer": "문법 교재 3단계와 연습 문제 — 사이트에서 무료로 → {link}",
     },
     "numbers": {
         "label": "숫자 듣기", "chip": "TOEIC 숫자 듣기 퀴즈", "layout": "quiz2",
         "category": "TOEIC 숫자 듣기", "desc_label": "TOEIC 숫자 듣기 퀴즈", "unit_word": "문제",
-        "tags": ("TOEIC듣기", "숫자함정"), "match": "숫자 듣기", "link": "/",
-        "footer": "가격·날짜·전화번호 듣기 훈련은 홈에서 무료로 → {link}",
+        "tags": ("TOEIC듣기", "숫자함정"), "match": "숫자 듣기", "link": "/guides/listening-numbers.html",
+        "footer": "가격·날짜·전화번호 듣기 훈련 — 사이트에서 무료로 → {link}",
     },
     "traps": {
         "label": "Part 2 함정", "chip": "TOEIC Part 2 함정", "layout": "quiz2",
         "category": "TOEIC Part 2 함정", "desc_label": "TOEIC Part 2 함정 응답", "unit_word": "문제",
-        "tags": ("TOEICPart2", "LC함정"), "match": "Part 2 함정", "link": "/",
-        "footer": "Part 2 함정 유형 25개 — 홈에서 무료로 → {link}",
+        "tags": ("TOEICPart2", "LC함정"), "match": "Part 2 함정", "link": "/guides/part-2-traps.html",
+        "footer": "Part 2 함정 유형과 대응 전략 — 사이트에서 무료로 → {link}",
     },
     "minimal": {
         "label": "발음 비교", "chip": "TOEIC 발음 비교", "layout": "quiz2",
         "category": "TOEIC 발음 비교", "desc_label": "TOEIC 최소대립쌍 발음 비교", "unit_word": "문제",
         "tags": ("영어발음", "최소대립쌍"), "match": "발음 비교", "link": "/",
-        "footer": "발음 비교 20쌍 — 홈에서 무료로 → {link}",
+        "footer": "최소대립쌍 발음 비교 — 홈에서 무료로 → {link}",
     },
     "dictation": {
         "label": "받아쓰기", "chip": "TOEIC 받아쓰기 챌린지", "layout": "quiz2",
         "category": "TOEIC 받아쓰기", "desc_label": "TOEIC 받아쓰기 챌린지", "unit_word": "문장",
         "tags": ("영어받아쓰기", "TOEIC듣기"), "match": "받아쓰기", "link": "/",
-        "footer": "받아쓰기 문장 24개 — 홈에서 무료로 → {link}",
+        "footer": "받아쓰기 챌린지 — 홈에서 무료로 → {link}",
     },
     "bizmail": {
         "label": "비즈니스 이메일", "chip": "비즈니스 이메일 한 줄", "layout": "quiz2",
@@ -1037,8 +1420,8 @@ KIND_SPECS: dict[str, dict] = {
     "drill": {
         "label": "전치사·연결어", "chip": "TOEIC 전치사·연결어", "layout": "quiz2",
         "category": "TOEIC 전치사·연결어", "desc_label": "TOEIC 전치사·연결어 드릴", "unit_word": "문제",
-        "tags": ("TOEIC전치사", "영어연결어"), "match": "전치사·연결어", "link": "/",
-        "footer": "전치사·연결어 40문항 — 홈에서 무료로 → {link}",
+        "tags": ("TOEIC전치사", "영어연결어"), "match": "전치사·연결어", "link": "/grammar/cheatsheet.html",
+        "footer": "전치사·연결어 구분법 — 사이트에서 무료로 → {link}",
     },
     "strategy": {
         "label": "전략 가이드", "chip": "TOEIC 공략", "layout": "list1",
@@ -1058,6 +1441,64 @@ KIND_SPECS: dict[str, dict] = {
         "tags": ("TOEIC스프린트", "30일챌린지"), "match": "30일 스프린트", "link": "/",
         "footer": "30일 완주 커리큘럼은 홈의 「오늘의 학습」에서 → {link}",
     },
+    "conv": {
+        "label": "상황 회화", "chip": "TOEIC 상황 회화", "layout": "quiz2",
+        "category": "TOEIC 상황 회화", "desc_label": "TOEIC 상황 회화", "unit_word": "문제",
+        "tags": ("TOEIC회화", "영어회화"), "match": "상황 회화", "link": "/conversation/",
+        "footer": "회화 교재 3단계 36과와 발음까지 — 사이트에서 무료로 → {link}",
+    },
+    "reading": {
+        "label": "1분 독해", "chip": "TOEIC 1분 독해", "layout": "quiz2",
+        "category": "TOEIC 1분 독해", "desc_label": "TOEIC 1분 독해", "unit_word": "문제",
+        "tags": ("TOEIC독해", "Part7"), "match": "1분 독해", "link": "/guides/part-7-double-passage.html",
+        "footer": "Part 7 복수 지문 공략과 지문 모음 — 사이트에서 무료로 → {link}",
+    },
+    "lc": {
+        "label": "LC 실전", "chip": "TOEIC LC 실전", "layout": "quiz2",
+        "category": "TOEIC LC 실전", "desc_label": "TOEIC LC 실전", "unit_word": "문제",
+        "tags": ("TOEICLC", "토익듣기"), "match": "LC 실전", "link": "/guides/part-2-traps.html",
+        "footer": "Part 2·3·4 듣기 전략 — 사이트에서 무료로 → {link}",
+    },
+    "collo": {
+        "label": "콜로케이션", "chip": "TOEIC 콜로케이션", "layout": "quiz2",
+        "category": "TOEIC 콜로케이션", "desc_label": "TOEIC 콜로케이션", "unit_word": "문제",
+        "tags": ("TOEIC콜로케이션", "영어표현"), "match": "콜로케이션", "link": "/units/",
+        "footer": "함께 쓰는 표현은 단어장에서 더 볼 수 있습니다 → {link}",
+    },
+    "speak": {
+        "label": "10초 말하기", "chip": "TOEIC 말하기 프레임", "layout": "list1",
+        "category": "TOEIC 말하기", "desc_label": "TOEIC 말하기 프레임", "unit_word": "개",
+        "tags": ("TOEIC스피킹", "영어말하기"), "match": "10초 말하기", "link": "/conversation/",
+        "footer": "상황별 회화 표현과 발음 — 사이트에서 무료로 → {link}",
+    },
+    "wordfam": {
+        "label": "단어 가족", "chip": "TOEIC 단어 가족", "layout": "list1",
+        "category": "TOEIC 단어 가족", "desc_label": "TOEIC 단어 가족", "unit_word": "개",
+        "tags": ("TOEIC어휘", "단어가족"), "match": "단어 가족", "link": "/units/",
+        "footer": "품사별 단어 가족은 단어장에서 더 볼 수 있습니다 → {link}",
+    },
+}
+
+
+# 시리즈 해시태그 — 같은 시리즈 영상을 YouTube 에서 묶어 보기 위한 공통 태그입니다.
+KIND_SERIES: dict[str, str] = {
+    "confusables": "매일10초토익",
+    "grammar": "토익문법3초",
+    "numbers": "TOEICLC실전",
+    "traps": "TOEICLC실전",
+    "minimal": "영어발음",
+    "dictation": "영어받아쓰기",
+    "bizmail": "비즈니스영어",
+    "drill": "토익문법3초",
+    "strategy": "TOEIC공략",
+    "wordparts": "어원으로외우기",
+    "sprint": "30일스프린트",
+    "conv": "회화한문장",
+    "reading": "1분독해",
+    "lc": "TOEICLC실전",
+    "collo": "매일10초토익",
+    "speak": "10초말하기",
+    "wordfam": "단어가족",
 }
 
 
@@ -1563,7 +2004,7 @@ def idioms_desc(items: list, site_url: str) -> str:
         if it.get("translation"):
             lines.append(f"   {it['translation']}")
     lines.append("")
-    lines.append(f"구동사·숙어 126선과 발음까지 → {site_link(site_url, '/units/idioms.html', 'idioms')}")
+    lines.append(f"빈출 구동사·숙어와 발음까지 → {site_link(site_url, '/units/idioms.html', 'idioms')}")
     return "\n".join(lines)
 
 
@@ -1682,17 +2123,23 @@ def kind_title(kind: str, items: list) -> str:
     first = rows[0]
     head = str(first.get("title_head") or first.get("term", "")).strip()
     # 과거 사이드카에도 정답이 들어 있을 수 있어 생성 시점이 아니라 게시 시점에 보호합니다.
+    # 모든 영상이 같은 제목이면 피드에서 구분되지 않으므로, 정답을 숨기는 문구 안에서
+    # 첫 항목을 기준으로 제목을 돌려 씁니다.
+    seed = str(first.get("term") or first.get("tag") or first.get("question") or "")
     if kind == "numbers":
-        head = "숫자를 듣고 맞혀 보세요"
+        variants = ("숫자를 듣고 맞혀 보세요", "가격·시간·번호, 들리나요?",
+                    "LC 숫자 듣기 3초 퀴즈", "들리는 숫자를 골라 보세요")
+        head = variants[sum(map(ord, seed)) % len(variants)]
     elif kind == "dictation":
-        head = "들리는 문장을 써 보세요"
+        variants = ("들리는 문장을 써 보세요", "받아쓰기, 이 문장 들리나요?",
+                    "귀로 듣고 그대로 써 보기", "3초 받아쓰기 챌린지")
+        head = variants[sum(map(ord, seed)) % len(variants)]
     elif kind == "confusables":
         # 쌍 이름(affect / effect)은 보기에 둘 다 있어 정답을 좁힙니다 — 중립 문구를 씁니다.
         # 다만 모든 영상이 같은 문구면 피드에서 구분되지 않으므로(메뉴 33 이 잡아냅니다),
         # 첫 항목으로 고정 배정해 영상끼리 제목이 겹치지 않게 합니다.
         variants = ("혼동 어휘 빈칸에 들어갈 말은?", "혼동 어휘, 뜻으로 구분하기",
                     "헷갈리는 혼동 어휘 3초 퀴즈", "혼동 어휘, 예문으로 구분하기")
-        seed = str(first.get("term") or first.get("tag") or "")
         head = variants[sum(map(ord, seed)) % len(variants)]
     elif kind == "grammar":
         # 문제 주제로 제목을 바꿔 영상끼리 구분되게 합니다(전부 같은 제목이면 클릭률이 떨어짐).
@@ -1886,11 +2333,14 @@ def build_meta(cfg: dict, args) -> dict:
                  "idioms": ("TOEIC숙어", "구동사"),
                  "frequency": ("TOEIC빈출", "기출어휘"),
                  "paraphrase": ("TOEIC퀴즈", "동의어"),
-                 **{k: tuple(s["tags"]) for k, s in KIND_SPECS.items()}}
-    existing_tags = {h.lower() for h in hashtags.split() if h.startswith("#")}
+                 **{k: tuple(s["tags"]) + ((KIND_SERIES[k],) if k in KIND_SERIES else ())
+                    for k, s in KIND_SPECS.items()}}
+    existing_tags = {h.lower().lstrip("#") for h in hashtags.split() if h.startswith("#")}
     for tag in kind_tags.get(kind, ()):
-        if f"#{tag}".lower() not in existing_tags:
-            hashtags = (hashtags + " #" + tag).strip()
+        key = str(tag).strip().lstrip("#").lower()
+        if key and key not in existing_tags:
+            hashtags = (hashtags + " #" + tag.lstrip("#")).strip()
+            existing_tags.add(key)
     if cfg.get("youtube", {}).get("include_shorts_tag", True) and "#Shorts" not in hashtags:
         hashtags += " #Shorts"
     return {"title": title, "desc": desc, "hashtags": hashtags, "unit": args.unit,
@@ -4094,8 +4544,11 @@ def run_auto_plan(cfg: dict, count: int, kind: str = "auto", *, start_at: str | 
                 # 생성기가 사용 기록을 바로 저장하므로 최신 재고에서 다시 빼지 않습니다.
                 return max(0, int(inv.get(k, {}).get("remaining", 0)))
 
+            # 스프린트는 하루 1장이라 3문항 묶음(메뉴 32)에서는 고르지 않습니다.
             candidates = [k for k in AUTO_KINDS if remaining(k) > 0
-                          and (promo.get("default_tts", False) or k not in ("numbers", "minimal", "dictation"))]
+                          and not (k == "sprint" and words > 1)
+                          and (promo.get("default_tts", False)
+                               or k not in ("numbers", "minimal", "dictation", "lc"))]
             if not candidates:
                 warn("남은 콘텐츠가 없어 중단합니다 — 새 콘텐츠를 추가하거나 --reset-posted 로 초기화하세요.")
                 break
@@ -4197,7 +4650,7 @@ def auto_plan_menu(cfg: dict) -> None:
     count = ask_int("준비할 영상 수(1~10)", 3, 1, 10)
     kind = choose_option("콘텐츠 종류",
                          [("auto", "자동 — 남은 콘텐츠 많은 순으로 섞기"),
-                          ("unit", "UNIT 단어"), ("idioms", "숙어 126선"),
+                          ("unit", "UNIT 단어"), ("idioms", "숙어"),
                           ("frequency", "빈도순 기출 어휘"), ("paraphrase", "동의어 치환 퀴즈")]
                          + [(k, s["label"]) for k, s in KIND_SPECS.items()],
                          "auto")
@@ -4262,8 +4715,8 @@ def implausible_option(opt: str) -> str:
         return "빈 보기"
     if low in IMPLAUSIBLE_OPTIONS:
         return "실제로 쓰지 않는 형태"
-    if re.search(r"\d", low):
-        return "숫자 포함"
+    # 숫자 보기는 정상입니다 — 가격·시각·날짜·전화번호 문제(숫자 듣기·LC·독해)가
+    # 모두 여기에 해당하므로 숫자 포함만으로 결격 처리하지 않습니다.
     tokens = low.split()
     if (len(tokens) == 2 and tokens[0] in ("a", "an") and tokens[1].endswith("s")
             and tokens[1] not in _MASS_NOUNS):
@@ -4331,28 +4784,37 @@ def term_in_sentence(text: str, term: str) -> bool:
     return True
 
 
-def sidecar_item_problems(items: list) -> list[str]:
+def sidecar_item_problems(items: list, *, require_options: bool = True,
+                          plausible_options: bool = True) -> list[str]:
     """영상 메타의 문항을 자동 점검합니다 — 검토 없이 게시해도 되는 최소 조건.
 
     보기 4개(중복 없음)·정답이 보기에 포함·해설·문제 본문이 모두 있어야 합니다.
+    require_options=False 는 받아쓰기·비즈니스 이메일처럼 보기 없이
+    「문제 → 정답」으로만 구성되는 카드에 씁니다(정답·본문·해설은 그대로 확인).
+    plausible_options=False 는 문법 문제처럼 일부러 틀린 형태를 오답 보기로 쓰는
+    경우입니다 — 보기 개수·정답·해설은 그대로 확인하고 형태만 봐줍니다.
     """
     problems: list[str] = []
     for i, it in enumerate(items, 1):
         opts = [str(o).strip() for o in (it.get("options") or []) if str(o).strip()]
         answer = str(it.get("meaning") or "").strip()
         body = str(it.get("example") or "").strip() or str(it.get("question") or "").strip()
-        if len(opts) != 4 or len(set(opts)) != 4:
-            problems.append(f"{i}번 보기 4개 아님")
-        elif answer not in opts:
-            problems.append(f"{i}번 정답 불일치")
+        if require_options:
+            if len(opts) != 4 or len(set(opts)) != 4:
+                problems.append(f"{i}번 보기 4개 아님")
+            elif answer not in opts:
+                problems.append(f"{i}번 정답 불일치")
+            if plausible_options:
+                for opt in opts:
+                    reason = implausible_option(opt)
+                    if reason:
+                        problems.append(f"{i}번 보기 '{opt}' {reason}")
+        elif not answer:
+            problems.append(f"{i}번 정답 없음")
         if not str(it.get("translation") or "").strip():
             problems.append(f"{i}번 해설 없음")
         if not body:
             problems.append(f"{i}번 문제 없음")
-        for opt in opts:
-            reason = implausible_option(opt)
-            if reason:
-                problems.append(f"{i}번 보기 '{opt}' {reason}")
     return problems
 
 
@@ -4481,7 +4943,11 @@ def qc_shorts_video(video: Path, *, expect_items: int | None = None,
               hard=True, blocker=f"문항 {len(items)}개 (요청 {expect_items}개)")
 
     quiz_like = kind == "paraphrase" or KIND_SPECS.get(kind, {}).get("layout") == "quiz2"
-    content_problems = sidecar_item_problems(items) if quiz_like else []
+    # 받아쓰기·비즈니스 이메일은 보기 없이 문제→정답 두 장으로 만듭니다.
+    no_options = kind in ("dictation", "bizmail")
+    content_problems = (sidecar_item_problems(
+        items, require_options=not no_options, plausible_options=kind != "grammar")
+        if quiz_like else [])
     content_problems += sidecar_content_problems(items, kind)
     if not quiz_like:
         for i, it in enumerate(items, 1):
@@ -4780,9 +5246,14 @@ def quick_ten_schedule_menu(cfg: dict, count: int = 10, *,
             if missing_us_uk(saved):
                 raise ValueError("미국식+영국식 음성이 함께 있지 않습니다")
             # 검토 없이 예약해도 되도록 문항 자체를 자동 점검합니다(보기 4개·정답 1개·해설).
+            # 리스트형(전략·스프린트·말하기·단어 가족)은 보기가 없으므로 문항 검사 대상이 아닙니다.
             kind_name = str(saved.get("kind") or "")
-            if kind_name in KIND_SPECS or kind_name == "paraphrase":
-                problems = sidecar_item_problems(saved["items"])
+            spec = KIND_SPECS.get(kind_name, {})
+            quiz_like = kind_name == "paraphrase" or spec.get("layout") == "quiz2"
+            if quiz_like:
+                problems = sidecar_item_problems(
+                    saved["items"], require_options=kind_name not in ("dictation", "bizmail"),
+                    plausible_options=kind_name != "grammar")
                 if problems:
                     raise ValueError("문항 점검 실패 — " + ", ".join(problems[:2]))
             content_problems = sidecar_content_problems(saved["items"], kind_name)
@@ -6866,15 +7337,15 @@ MENU_TITLES: dict[str, str] = {num: title for num, title, _alias in MENU_ITEMS}
 # 메뉴 설명 — 검색 결과·선택 목록·도움말에서 무엇을 하는 메뉴인지 한 줄로 보여 줍니다.
 MENU_DESC: dict[str, str] = {
     "1":  "UNIT 단어로 쇼츠 mp4 생성 (테마·단어 개수 지정)",
-    "2":  "data/idioms.js 숙어 126선에서 골라 쇼츠 생성",
+    "2":  "data/idioms.js 숙어 126선 + 시즌 2에서 골라 쇼츠 생성",
     "3":  "data/extra.js 의 빈출 어휘 200선에서 골라 쇼츠 생성",
     "4":  "동의어 치환 200문제에서 골라 문제·정답 2장 퀴즈 생성",
     "5":  "단어 쇼츠를 만들고 바로 게시까지 원스톱 진행",
     "6":  "숙어 쇼츠를 만들고 바로 게시까지 진행",
     "7":  "빈도 어휘 쇼츠를 만들고 바로 게시까지 진행",
     "8":  "퀴즈 쇼츠를 만들고 바로 게시까지 진행",
-    "9":  "혼동 어휘·문법·듣기 등 새 포맷 11종 중에서 골라 생성",
-    "10": "새 포맷 11종 중에서 골라 만들고 바로 게시",
+    "9":  "혼동 어휘·문법·회화·독해 등 새 포맷 17종 중에서 골라 생성",
+    "10": "새 포맷 17종 중에서 골라 만들고 바로 게시",
     "11": "assets/shorts 의 mp4 를 YouTube/Instagram/TikTok 에 게시 (YouTube 예약 게시 선택 가능)",
     "12": "assets/shorts 의 영상을 골라 순서대로 일괄 게시 (YouTube 예약 게시 = 간격 예약)",
     "13": "영상 재생·Shorts 요건을 점검한 뒤 게시 — YouTube 예약 게시 가능",
@@ -6994,7 +7465,7 @@ def recommend_kind(remain: dict[str, int]) -> tuple[str, str]:
 def choose_kind_menu() -> str:
     """새 포맷 콘텐츠 종류 선택 — 종류별 남은 수량을 함께 보여 주고, 추천은 회전으로 바꿉니다.
 
-    새 포맷 생성(메뉴 번호 9)과 생성 후 게시(메뉴 번호 10)가 같은 11종을 공유하므로 한 자리에서 고릅니다.
+    새 포맷 생성(메뉴 번호 9)과 생성 후 게시(메뉴 번호 10)가 같은 17종을 공유하므로 한 자리에서 고릅니다.
     """
     posted = load_posted()["words"]
     remain: dict[str, int] = {}
@@ -7565,11 +8036,11 @@ def interactive_menu(initial: str | None = None) -> None:
                                   ("idioms", "숙어 기록"),
                                   ("frequency", "빈도 어휘 기록"),
                                   ("paraphrase", "동의어 치환 기록"),
-                                  ("kinds", "새 포맷 11종 기록")], "all")
+                                  ("kinds", "새 포맷 17종 기록")], "all")
             if pick == "unit":
                 target = str(ask_int("초기화할 UNIT 번호(1~30)", default_unit, 1, 30))
             elif pick == "kinds":
-                if ask_yes_no("새 포맷 11종의 중복 방지 기록을 초기화할까요?", False):
+                if ask_yes_no("새 포맷 17종의 중복 방지 기록을 초기화할까요?", False):
                     for k in KIND_SPECS:
                         reset_posted(k)
                     ok("새 포맷 기록을 초기화했습니다.")
@@ -7920,7 +8391,7 @@ def main() -> None:
     ap.add_argument("--list-posted", action="store_true",
                     help="사용한 단어·게시한 영상 기록 출력 (중복 방지)")
     ap.add_argument("--list-remaining", action="store_true",
-                    help="종류별 남은 콘텐츠 수량만 출력 (단어·숙어·빈도·퀴즈·새 포맷 11종)")
+                    help="종류별 남은 콘텐츠 수량만 출력 (단어·숙어·빈도·퀴즈·새 포맷 17종)")
     ap.add_argument("--quota", action="store_true",
                     help="YouTube 업로드 가능 시간 — API 쿼터 잔량·초기화까지 남은 시간·채널 24시간 제한 표시")
     ap.add_argument("--voice-gender", action="store_true",
